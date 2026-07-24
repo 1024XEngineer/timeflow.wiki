@@ -1,27 +1,43 @@
+# TimeFlow MVP 接口合并设计
+
+## 2. 第一性原则
+
+| 原则 | 设计要求 |
+| --- | --- |
+| 用户输入只有一个主入口 | 文本、图片、音频最终都进入同一条 HTTP 输入提交链路 |
+| 母 AI 是业务核心 | 母 AI 负责理解、参数补全、上下文装配、子 Agent 调用和确认落盘编排 |
+| 子 Agent 不直接读写数据库 | 子 Agent 只消费母 AI 已装配好的上下文，返回结构化候选或文本结果 |
+| 写入必须用户确认 | AI 对话写入与手动表单 CRUD 都必须先生成候选，再确认后落盘 |
+| 数据模块只保存事实 | 全局数据模块只负责查询、校验、确认后写入，不做 AI 判断 |
+| 前端只承载交互 | 前端负责输入、展示、候选选择和确认动作，不承载复杂业务判断 |
+| 前端接口必须鉴权 | 除登录、注册外，所有暴露给前端的 HTTP / WS 接口都必须携带 JWT |
+| 系统审计模块暂不实现 | MVP 暂不设计 `agent_run_records`、`audit_events` 相关接口和数据库表 |
+| 消息级追踪，不引入 `turn_id` | 使用 `client_message_id`、`reply_to_question_id`、`source_message_id`、`trace_id` 完成幂等、反问关联和链路追踪 |
+
 ## 3. 统一模块边界
 
-| 模块类型 | 标准模块名 | 本次接口合并处理 |
-| --- | --- | --- |
-| AI 编排模块 | 母 AI 编排模块 | 合并感知层和执行层，内部划分为“输入理解阶段”和“执行编排阶段” |
-| AI 编排模块 | 反问机制 | 归入母 AI 编排模块内部函数，不单独作为独立服务 |
-| 子 Agent | 日程待办 Agent | 提供事项 CRUD 候选生成，不直接落盘 |
-| 子 Agent | 反馈 Agent | 提供反馈目标定位和反馈结构化候选，不直接落盘 |
-| 子 Agent | 重排 Agent | 提供重排方案生成，不直接应用 |
-| 子 Agent | 复盘 Agent | 提供文本复盘结果，默认不写数据库 |
-| 子 Agent | 长任务拆分 Agent | 提供宏观规划文本和近期子任务候选，不直接创建正式子任务 |
-| 公共基础模块 | 全局数据模块 | 提供事实查询、校验、确认后写入 |
-| 公共基础模块 | LLM 管理模块 | 提供结构化模型调用、提示词渲染和模型切换 |
-| 公共基础模块 | 系统日志模块 | MVP 暂不实现数据库和接口 |
-| 公共基础模块 | 对象存储 | 提供图片、音频上传和 `source_url` |
-| 公共基础模块 | OCR 识别模块 | 根据 `source_url` 输出 OCR 文本 |
-| 公共基础模块 | ASR 语音识别模块 | 根据 `source_url` 输出 ASR 文本 |
-| 公共基础模块 | 用户账号模块 | 提供注册、登录、当前用户识别和业务用户 ID |
-| 公共基础模块 | 全局用户画像管理模块 | 提供全局画像查询和更新 |
-| 公共基础模块 | 任务级画像管理模块 | 提供长任务维度画像查询和创建落盘 |
-| 公共基础模块 | 弹窗确认机制 | 前端交互能力，后端只接收确认结果 |
-| 公共基础模块 | 基础业务模块 | 提供今日事项、长目标、个人主页等基础页面数据 |
-| 前端模块 | 消息推送模块 | 前端实现，不进入主 Agent 函数调用链 |
-| 前端模块 | 前端交互与展示模块 | 调用 API、建立 WS、展示结果和确认卡片 |
+| 模块类型    | 标准模块名       | 本次接口合并处理                         |
+| ------- | ----------- | -------------------------------- |
+| AI 编排模块 | 母 AI 编排模块   | 合并感知层和执行层，内部划分为“输入理解阶段”和“执行编排阶段” |
+| AI 编排模块 | 反问机制        | 归入母 AI 编排模块内部函数，不单独作为独立服务        |
+| 子 Agent | 日程待办 Agent  | 提供事项 CRUD 候选生成，不直接落盘             |
+| 子 Agent | 反馈 Agent    | 提供反馈目标定位和反馈结构化候选，不直接落盘           |
+| 子 Agent | 重排 Agent    | 提供重排方案生成，不直接应用                   |
+| 子 Agent | 复盘 Agent    | 提供文本复盘结果，默认不写数据库                 |
+| 子 Agent | 长任务拆分 Agent | 提供宏观规划文本和近期子任务候选，不直接创建正式子任务      |
+| 公共基础模块  | 全局数据模块      | 提供事实查询、校验、确认后写入                  |
+| 公共基础模块  | LLM 管理模块    | 提供结构化模型调用、提示词渲染和模型切换             |
+| 公共基础模块  | 系统日志模块      | MVP 暂不实现数据库和接口                   |
+| 公共基础模块  | 对象存储        | 提供图片、音频上传和 `source_url`          |
+| 公共基础模块  | OCR 识别模块    | 根据 `source_url` 输出 OCR 文本        |
+| 公共基础模块  | ASR 语音识别模块  | 根据 `source_url` 输出 ASR 文本        |
+| 公共基础模块  | 用户账号模块      | 提供注册、登录、当前用户识别和业务用户 ID           |
+| 公共基础模块  | 全局用户画像管理模块  | 提供全局画像查询和更新                      |
+| 公共基础模块  | 任务级画像管理模块   | 提供长任务维度画像查询和创建落盘                 |
+| 公共基础模块  | 弹窗确认机制      | 前端交互能力，后端只接收确认结果                 |
+| 公共基础模块  | 基础业务模块      | 提供今日事项、长目标、个人主页等基础页面数据           |
+| 前端模块    | 消息推送模块      | 前端实现，不进入主 Agent 函数调用链            |
+| 前端模块    | 前端交互与展示模块   | 调用 API、建立 WS、展示结果和确认卡片           |
 
 ## 4. 母 AI 编排模块合并结果
 
@@ -31,7 +47,7 @@
 
 | 阶段 | 职责 | 输入 | 输出 | 禁止行为 |
 | --- | --- | --- | --- | --- |
-| 输入理解阶段 | 接收用户输入、归一化文本、读取最近 20 条对话、识别意图、解析参数、触发反问 | `WsEnvelope(dialogue.input / dialogue.answer)` | `PerceptionDecision` 或 `ClarificationRequest` | 不查询业务候选事项，不调用子 Agent，不写业务事实 |
+| 输入理解阶段 | 接收用户输入提交、归一化文本、读取最近 20 条对话、识别意图、解析参数、触发反问 | `ConversationInputRequest` | `PerceptionDecision` 或 `ClarificationRequest` | 不查询业务候选事项，不调用子 Agent，不写业务事实 |
 | 执行编排阶段 | 校验结构化决策、查询必要事实、指代消解、调用目标子 Agent、处理返回、创建确认请求 | `ExecutionLayerInput` | `MainAgentEvent` | 不重新识别意图，不重新补参，不绕过确认写业务事实 |
 
 感知层和执行层的唯一交接对象是：
@@ -65,13 +81,13 @@ class ExecutionLayerInput(BaseModel):
 | 更新 / 删除 / 反馈类函数 | 先按 `time_range` 和结构化参数粗筛数据库候选，再做范围内指代消解 | `single` / `range` / `ambiguous` / `not_found` |
 | 候选唯一 | 直接装配子 Agent 入参 | `SubAgentInputBase` |
 | 候选不唯一 | 通过 WS 返回候选选择，不调用子 Agent | `selection.required` |
-| 子 Agent 返回写入候选 | 创建 `write_requests`，前端确认后再落盘 | `write.confirmation_required` |
+| 母 AI 处理结果需写入 | 创建 `write_requests`，前端确认后再落盘 | `write.confirmation_required` |
 
 ## 5. 统一 WebSocket 协议
 
 ### 5.1 统一信封
 
-所有 WS 消息统一使用同一信封，所有业务字段和关联字段全部放入 `payload`。
+所有 WS 消息统一使用同一信封，WS 仅承载结果推送、状态通知和少量交互控制消息。所有业务字段和关联字段全部放入 `payload`。
 
 ```python
 class WsEnvelope(BaseModel):
@@ -88,14 +104,12 @@ class WsEnvelope(BaseModel):
 | `timestamp` | 消息产生时间         | 消息发送方 |
 | `payload`   | 当前消息的业务数据与关联字段 | 消息发送方 |
 
-### 5.2 WS 消息类型
+### 5.2 WS 推送 / 控制消息
 
 | 类型                                        | 方向       | 所属阶段   | 说明                       |
 | ----------------------------------------- | -------- | ------ | ------------------------ |
-| `dialogue.input`                          | 前端 -> 后端 | 输入理解阶段 | 用户发送文本、语音或图片输入           |
-| `dialogue.answer`                         | 前端 -> 后端 | 输入理解阶段 | 用户回答反问问题                 |
 | `dialogue.clarification`                  | 后端 -> 前端 | 输入理解阶段 | 参数不足、答非所问或长任务拆分需要补充信息    |
-| `dialogue.decision`                       | 后端 -> 前端 | 输入理解阶段 | 感知层已经识别出目标子 Agent、函数和参数  |
+| `dialogue.decision`                       | 后端 -> 前端 | 输入理解阶段 | 母 AI 已识别出目标子 Agent、函数和参数 |
 | `execution.processing`                    | 后端 -> 前端 | 执行编排阶段 | 已进入执行编排，正在查询事实或调用子 Agent |
 | `selection.required`                      | 后端 -> 前端 | 执行编排阶段 | 多候选无法唯一定位，需要用户选择         |
 | `selection.submit`                        | 前端 -> 后端 | 执行编排阶段 | 用户提交候选选择                 |
@@ -107,30 +121,31 @@ class WsEnvelope(BaseModel):
 | `dialogue.error`                          | 后端 -> 前端 | 通用     | 输入理解失败                   |
 | `execution.error`                         | 后端 -> 前端 | 通用     | 执行编排失败                   |
 | `transport.ping` / `transport.pong`       | 双向       | 传输层    | 心跳                       |
-| `transport.resume` / `transport.snapshot` | 双向       | 传输层    | 断线恢复                     |
+| `transport.resume` / `transport.snapshot` | 双向       | 传输层    | 连接恢复与状态同步                |
 
-### 5.3 输入消息 payload
+### 5.3 统一输入提交 payload
 
 ```python
-InputModality = Literal["text", "voice_asr", "image_ocr"]
+InputModality = Literal["text", "image", "audio"]
 
-class DialogueInputPayload(BaseModel):
+class ConversationInputPayload(BaseModel):
     client_message_id: str
     modality: InputModality
     raw_content: str | None = None
-    source_url: str | None = None
     reply_to_question_id: str | None = None
     source_message_id: UUID | None = None
     trace_id: str | None = None
 ```
+
+说明：`POST /api/v1/conversation/inputs` 使用统一输入提交语义。文本输入提交 `raw_content`；图片、音频通过 `multipart/form-data` 提交 `file`，后端写入对象存储后生成 `source_url`，再进入母 AI 编排流程。`source_url` 由服务端生成并写入消息记录，不作为客户端必填入参。
 
 约束：
 
 | 输入类型 | `raw_content` | `source_url` | 处理方式 |
 | --- | --- | --- | --- |
 | `text` | 必填 | 必须为空 | 直接进入意图识别 |
-| `voice_asr` | 为空 | 必填 | 母 AI 内部调用 ASR 得到文本 |
-| `image_ocr` | 为空 | 必填 | 母 AI 内部调用 OCR 得到文本 |
+| `image` | 为空 | 必填 | 后端先存对象存储，再调用 OCR |
+| `audio` | 为空 | 必填 | 后端先存对象存储，再调用 ASR |
 
 约束：
 
@@ -143,7 +158,7 @@ class DialogueInputPayload(BaseModel):
 
 落库映射：
 
-| WS payload 字段 | `conversation_messages.metadata` 对应字段 |
+| 输入提交字段 | `conversation_messages.metadata` 对应字段 |
 | --- | --- |
 | `client_message_id` | `client_message_id` |
 | `reply_to_question_id` | `reply_to_question_id` |
@@ -156,7 +171,7 @@ class DialogueInputPayload(BaseModel):
 ## 6. 统一数据结构
 
 ```python
-InputModality = Literal["text", "voice_asr", "image_ocr"]
+InputModality = Literal["text", "image", "audio"]
 
 AgentName = Literal[
     "schedule_todo_agent",
@@ -191,6 +206,12 @@ class ConversationMessageDTO(BaseModel):
     source_url: str | None
     metadata: "ConversationMessageMetadata"
     created_at: datetime
+
+class ConversationInputAccepted(BaseModel):
+    source_message_id: UUID
+    client_message_id: str
+    source_url: str | None = None
+    status: Literal["accepted"]
 
 class ConversationMessageMetadata(BaseModel):
     schema_version: int = 1
@@ -303,7 +324,6 @@ class AgentResponseEnvelope(BaseModel):
     isDisplayResult: bool
     isError: bool
     result: dict[str, Any] | str | list[Any]
-    db_action: dict[str, Any] | None = None
     error_message: str | None = None
 
 class PerceptionDecision(BaseModel):
@@ -352,20 +372,20 @@ class ScopeResolutionResult(BaseModel):
 
 ### 7.1 HTTP API
 
-| API 名称   | 方法与路径                                                   | 调用方       | 承接模块       | 入参                                                           | 出参                                                       | 是否写入    | 说明                          |
-| -------- | ------------------------------------------------------- | --------- | ---------- | ------------------------------------------------------------ | -------------------------------------------------------- | ------- | --------------------------- |
-| 注册用户     | `POST /api/v1/auth/register`                            | 前端交互与展示模块 | 用户账号模块     | `email`、`password`、`display_name`                            | `user_id`、`business_user_id`、`access_token`              | 是       | 创建用户账号，不进入母 AI              |
-| 登录用户     | `POST /api/v1/auth/login`                               | 前端交互与展示模块 | 用户账号模块     | `email`、`password`                                           | `user_id`、`business_user_id`、`access_token`              | 否       | 建立登录态                       |
-| 获取当前用户   | `GET /api/v1/auth/me`                                   | 前端交互与展示模块 | 用户账号模块     | 登录凭证                                                         | `user_id`、`business_user_id`、`display_name`              | 否       | 页面初始化使用                     |
-| 上传原始媒体文件 | `POST /api/v1/media/upload`                             | 前端交互与展示模块 | 对象存储       | `file`、`file_type=image/audio`                               | `source_url`、`object_key`                                | 是，写对象存储 | 只保存原始文件，不做 OCR / ASR        |
-| 查询会话消息   | `GET /api/v1/conversation/messages`                     | 前端交互与展示模块 | 全局数据模块     | `user_id`、`before_message_id`、`limit`                        | `messages: list[ConversationMessageDTO]`、`has_more`      | 否       | 用于聊天页历史展示                   |
-| 恢复会话快照   | `GET /api/v1/conversation/snapshot`                     | 前端交互与展示模块 | 母 AI 编排模块  | `user_id`、`last_seen_message_id`                             | `recent_messages`、`pending_clarification`、`last_event`   | 否       | WS 断线恢复                     |
-| 查询时间顺序事项 | `GET /api/v1/items/timeline`                            | 前端交互与展示模块 | 基础业务模块     | `user_id`、`start_at`、`end_at`、`item_type?`                   | `items: list[TaskItemDTO]`                               | 否       | 时间顺序 Tab 展示                 |
-| 查询长目标列表  | `GET /api/v1/long-goals`                                | 前端交互与展示模块 | 基础业务模块     | `user_id`、`status?`                                          | `goals: list[LongGoalDTO]`                               | 否       | 长任务目标管理 Tab                 |
-| 查询长目标详情  | `GET /api/v1/long-goals/{goal_id}`                      | 前端交互与展示模块 | 基础业务模块     | `user_id`、`goal_id`                                          | `goal`、`subtasks`、`task_profile`                         | 否       | 长目标详情展示                     |
-| 查询全局用户画像 | `GET /api/v1/user/profile`                              | 前端交互与展示模块 | 全局用户画像管理模块 | `user_id`                                                    | `UserProfileDTO`                                         | 否       | 个人主页展示                      |
-| 创建手动写入请求 | `POST /api/v1/write-requests`                           | 前端交互与展示模块 | 全局数据模块     | `action`、`target_type`、`target_id?`、`payload`、`preview_text` | `write_request_id`、`payload_hash`、`confirmation_payload` | 是，写入请求  | 手动新增、修改、删除事项、长目标或画像时先创建确认门禁 |
-| 提交手动确认决定 | `POST /api/v1/write-requests/{write_request_id}/decide` | 前端交互与展示模块 | 全局数据模块     | `decision`、`idempotency_key`                                 | `WriteDecisionResult`                                    | 确认时写入   | 手动 CRUD 与 AI 写入走同一套确认和校验流程  |
+| API 名称   | 方法与路径                                                   | 调用方       | 承接模块       | 入参                                                                                             | 出参                                                                      | JWT 认证 | 是否写入     | 说明                                                                                       |
+| -------- | ------------------------------------------------------- | --------- | ---------- | ---------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- | ------ | -------- | ---------------------------------------------------------------------------------------- |
+| 注册用户     | `POST /api/v1/auth/register`                            | 前端交互与展示模块 | 用户账号模块     | `email`、`password`、`display_name`                                                              | `user_id`、`business_user_id`、`access_token`                             | 否      | 是        | 创建用户账号，不进入母 AI                                                                           |
+| 登录用户     | `POST /api/v1/auth/login`                               | 前端交互与展示模块 | 用户账号模块     | `email`、`password`                                                                             | `user_id`、`business_user_id`、`access_token`                             | 否      | 否        | 建立登录态                                                                                    |
+| 获取当前用户   | `GET /api/v1/auth/me`                                   | 前端交互与展示模块 | 用户账号模块     | 登录凭证                                                                                           | `user_id`、`business_user_id`、`display_name`                             | 是      | 否        | 页面初始化使用                                                                                  |
+| 提交统一输入   | `POST /api/v1/conversation/inputs`                      | 前端交互与展示模块 | 母 AI 编排模块  | `client_message_id`、`modality=text/image/audio`、`raw_content?`、`file?`、`reply_to_question_id?` | `source_message_id`、`client_message_id`、`source_url?`、`status=accepted` | 是      | 条件写入对话消息 | 文本走 JSON，图片/音频走 `multipart/form-data`；`source_url` 进入消息表并回传，便于溯源；HTTP 接收后结束，处理结果通过 WS 推送 |
+| 查询会话消息   | `GET /api/v1/conversation/messages`                     | 前端交互与展示模块 | 全局数据模块     | `user_id`、`before_message_id`、`limit`                                                          | `messages: list[ConversationMessageDTO]`、`has_more`                     | 是      | 否        | 用于聊天页历史展示                                                                                |
+| 恢复会话快照   | `GET /api/v1/conversation/snapshot`                     | 前端交互与展示模块 | 母 AI 编排模块  | `user_id`、`last_seen_message_id`                                                               | `recent_messages`、`pending_clarification`、`last_event`                  | 是      | 否        | 页面初始化 / 刷新时的静态快照恢复；只负责首屏重建当前可见状态，不补发断线期间的流式事件                                            |
+| 查询时间顺序事项 | `GET /api/v1/items/timeline`                            | 前端交互与展示模块 | 基础业务模块     | `user_id`、`start_at`、`end_at`、`item_type?`                                                     | `items: list[TaskItemDTO]`                                              | 是      | 否        | 时间顺序 Tab 展示                                                                              |
+| 查询长目标列表  | `GET /api/v1/long-goals`                                | 前端交互与展示模块 | 基础业务模块     | `user_id`、`status?`                                                                            | `goals: list[LongGoalDTO]`                                              | 是      | 否        | 长任务目标管理 Tab                                                                              |
+| 查询长目标详情  | `GET /api/v1/long-goals/{goal_id}`                      | 前端交互与展示模块 | 基础业务模块     | `user_id`、`goal_id`                                                                            | `goal`、`subtasks`、`task_profile`                                        | 是      | 否        | 长目标详情展示                                                                                  |
+| 查询全局用户画像 | `GET /api/v1/user/profile`                              | 前端交互与展示模块 | 全局用户画像管理模块 | `user_id`                                                                                      | `UserProfileDTO`                                                        | 是      | 否        | 个人主页展示                                                                                   |
+| 创建手动写入请求 | `POST /api/v1/write-requests`                           | 前端交互与展示模块 | 全局数据模块     | `action`、`target_type`、`target_id?`、`payload`、`preview_text`                                   | `write_request_id`、`payload_hash`、`confirmation_payload`                | 是      | 是，写入请求   | 手动新增、修改、删除事项、长目标或画像时先创建确认门禁                                                              |
+| 提交手动确认决定 | `POST /api/v1/write-requests/{write_request_id}/decide` | 前端交互与展示模块 | 全局数据模块     | `decision`、`idempotency_key`                                                                   | `WriteDecisionResult`                                                   | 是      | 确认时写入    | 手动 CRUD 与 AI 写入走同一套确认和校验流程                                                               |
 
 ### 7.2 WebSocket API
 
@@ -375,54 +395,73 @@ class ScopeResolutionResult(BaseModel):
 WebSocket /ws/v1/conversation
 ```
 
-| WS 事件              | 调用方       | 承接模块      | payload 入参                                                         | payload 出参                                                                  | 是否写入     | 说明         |
-| ------------------ | --------- | --------- | ------------------------------------------------------------------ | --------------------------------------------------------------------------- | -------- | ---------- |
-| `dialogue.input`   | 前端交互与展示模块 | 母 AI 编排模块 | `WsEnvelope.payload`                                               | `dialogue.decision` / `dialogue.clarification` / `dialogue.error`           | 条件写入对话消息 | 用户输入进入母 AI |
-| `dialogue.answer`  | 前端交互与展示模块 | 母 AI 编排模块 | `WsEnvelope.payload`                                               | `dialogue.decision` / `dialogue.clarification` / `dialogue.error`           | 条件写入对话消息 | 用户回答反问     |
-| `selection.submit` | 前端交互与展示模块 | 母 AI 编排模块 | `interaction_id`、`selected_candidate_ids`                          | `execution.processing` / `write.confirmation_required` / `execution.result` | 否        | 用户从候选对象中选择 |
-| `selection.cancel` | 前端交互与展示模块 | 母 AI 编排模块 | `interaction_id`                                                   | `execution.result`                                                          | 否        | 取消中间选择     |
-| `write.decide`     | 前端交互与展示模块 | 母 AI 编排模块 | `write_request_id`、`decision=confirmed/rejected`、`idempotency_key` | `write.applied` / `execution.result` / `execution.error`                    | 确认时写入    | 用户确认或拒绝写入  |
-| `transport.resume` | 前端交互与展示模块 | 母 AI 编排模块 | `last_seen_message_id`                                             | `transport.snapshot`                                                        | 否        | 断线恢复       |
+说明：WS 握手必须携带 JWT；前端建立连接时通过 `Authorization: Bearer <token>` 或等价握手认证方式完成鉴权，未登录或 token 失效时不允许进入对话链路。
 
-说明：`client_message_id`、`reply_to_question_id`、`source_message_id`、`trace_id` 统一放在 `WsEnvelope.payload` 中，不再拆到顶层字段。
+| WS 事件 | 方向 | payload 字段 | JWT 认证 | 是否写入 | 说明 |
+| --- | --- | --- | --- | --- | --- |
+| `dialogue.clarification` | 后端 -> 前端 | `source_message_id`、`questions`、`reason`、`mode` | 是 | 否 | 返回反问问题或长任务拆分补充问题 |
+| `dialogue.decision` | 后端 -> 前端 | `source_message_id`、`target_agent_name`、`target_function_name`、`parsed_params`、`time_range` | 是 | 否 | 告知前端母 AI 已完成输入理解 |
+| `execution.processing` | 后端 -> 前端 | `source_message_id`、`stage` | 是 | 否 | 告知前端正在进入执行编排 |
+| `selection.required` | 后端 -> 前端 | `interaction_id`、`candidate_items`、`question_text` | 是 | 否 | 多候选无法唯一定位，需要用户选择 |
+| `selection.submit` | 前端 -> 后端 | `interaction_id`、`selected_candidate_ids` | 是 | 否 | 用户从候选对象中选择 |
+| `selection.cancel` | 前端 -> 后端 | `interaction_id` | 是 | 否 | 取消中间选择 |
+| `write.confirmation_required` | 后端 -> 前端 | `write_request_id`、`confirmation_payload` | 是 | 否 | 有写入候选，需要用户确认 |
+| `write.decide` | 前端 -> 后端 | `write_request_id`、`decision=confirmed/rejected`、`idempotency_key` | 是 | 确认时写入 | 用户确认或拒绝写入 |
+| `write.applied` | 后端 -> 前端 | `write_request_id`、`status`、`applied_target_id?` | 是 | 否 | 确认写入已完成 |
+| `execution.result` | 后端 -> 前端 | `source_message_id`、`result` | 是 | 否 | 返回无需写入的展示结果 |
+| `dialogue.error` | 后端 -> 前端 | `source_message_id?`、`error_code`、`message` | 是 | 否 | 输入理解失败 |
+| `execution.error` | 后端 -> 前端 | `source_message_id?`、`error_code`、`message` | 是 | 否 | 执行编排失败 |
+| `transport.resume` | 前端 -> 后端 | `last_seen_message_id` | 是 | 否 | WS 重连握手；用于续接同一条长连接，并请求补发断线期间遗漏的流式事件 |
+| `transport.snapshot` | 后端 -> 前端 | `recent_messages`、`pending_clarification`、`last_event` | 是 | 否 | WS 重连成功后返回当前连接态摘要，仅用于本次连接续接，不替代页面首屏快照 |
+
+说明：`client_message_id`、`reply_to_question_id`、`source_message_id`、`trace_id` 统一放在 `payload` 中，不再拆到顶层字段；初始文本和文件输入不通过 WS 发送，统一走 `POST /api/v1/conversation/inputs`。
+
+恢复边界说明：
+
+| 场景 | 使用接口 | 作用 |
+| --- | --- | --- |
+| 页面首次打开 / 刷新后恢复界面 | `GET /api/v1/conversation/snapshot` | 拉取持久化静态快照，重建聊天页、反问卡片和待确认状态 |
+| 已建立 WS 连接后发生断线并重连 | `transport.resume` + `transport.snapshot` | 续接长连接，补发断线期间遗漏的实时事件和当前连接态 |
+| 只看历史消息列表 | `GET /api/v1/conversation/messages` | 仅分页加载消息，不恢复交互态 |
+
+补充说明：`conversation/snapshot` 负责“页面状态恢复”，基于数据库中的持久化状态生成；`transport.resume` / `transport.snapshot` 负责“连接状态恢复”，只处理当前 WS 连接的续接与流式事件补发。前者不替代后者，后者也不承担首屏重建。
 
 ## 8. 模块之间函数级接口
 
 ### 8.1 母 AI 编排模块
 
-| 函数名称 | 调用方 | 入参 | 出参 | 依赖模块 | 是否写入 | 说明 |
-| --- | --- | --- | --- | --- | --- | --- |
-| 处理对话输入 | WS 网关 | `WsEnvelope` | `MainAgentEvent` | 对象存储、OCR 识别模块、ASR 语音识别模块、全局数据模块、LLM 管理模块 | 是，对话消息 | 归一化输入、保存消息、读取最近 20 条对话、识别意图、解析参数 |
-| 处理反问回答 | WS 网关 | `WsEnvelope` | `MainAgentEvent` | 全局数据模块、LLM 管理模块 | 是，对话消息 | 根据问题 ID 恢复追问语义，校验回答是否有效 |
-| 生成反问请求 | 母 AI 编排模块 | `missing_fields`、`raw_input`、`recent_messages`、`target_agent_name`、`target_function_name` | `ClarificationRequest` | LLM 管理模块 | 否 | 参数缺失或答非所问时返回追问 |
-| 输出执行层输入 | 母 AI 编排模块 | `target_agent_name`、`target_function_name`、`parsed_params`、`time_range`、`raw_input`、`source_message_id`、`recent_messages` | `ExecutionLayerInput` | 无 | 否 | 感知阶段到执行阶段的唯一交接对象 |
-| 执行主编排流程 | 母 AI 编排模块 | `ExecutionLayerInput` | `MainAgentEvent` | 全局数据模块、目标子 Agent、LLM 管理模块 | 条件写入 | 查询事实、指代消解、调用子 Agent、处理返回 |
-| 执行范围内指代消解 | 母 AI 编排模块 | `raw_input`、`candidate_items`、`time_range`、`recent_messages` | `ScopeResolutionResult` | LLM 管理模块 | 否 | 只在候选事实范围内判断 `single`、`range`、`ambiguous`、`not_found` |
-| 调用目标子 Agent | 母 AI 编排模块 | `target_agent_name`、`target_function_name`、`SubAgentInputBase` | `AgentResponseEnvelope` | 目标子 Agent | 否 | 程序按注册表确定性分发，不让模型直接执行函数 |
-| 创建待确认写入请求 | 母 AI 编排模块 | `source_message_id`、`db_action`、`preview_payload` | `write_request_id`、`confirmation_payload` | 全局数据模块 | 是，写入请求 | 子 Agent 返回写入候选后创建确认门禁 |
-| 处理写入确认决定 | WS 网关 | `write_request_id`、`decision`、`idempotency_key` | `WriteDecisionResult` | 全局数据模块 | 确认时写入 | 用户确认后由数据模块事务落盘 |
+| 函数名称        | 调用方       | 入参                                                                                                                        | 出参                                        | 依赖模块                                     | 是否写入   | 说明                                                    |
+| ----------- | --------- | ------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- | ---------------------------------------- | ------ | ----------------------------------------------------- |
+| 处理统一输入提交    | HTTP 输入接口 | `ConversationInputPayload`、`file?`                                                                                        | `ConversationInputAccepted`               | 对象存储、OCR 识别模块、ASR 语音识别模块、全局数据模块、LLM 管理模块 | 是，对话消息 | 统一接收文本、图片、音频和反问回复；归一化输入、保存消息、读取最近 20 条对话、识别意图、解析参数 |
+| 生成反问请求      | 母 AI 编排模块 | `missing_fields`、`raw_input`、`recent_messages`、`target_agent_name`、`target_function_name`                                 | `ClarificationRequest`                    | LLM 管理模块                                 | 否      | 参数缺失或答非所问时返回追问                                        |
+| 输出执行层输入     | 母 AI 编排模块 | `target_agent_name`、`target_function_name`、`parsed_params`、`time_range`、`raw_input`、`source_message_id`、`recent_messages` | `ExecutionLayerInput`                     | 无                                        | 否      | 感知阶段到执行阶段的唯一交接对象                                      |
+| 执行主编排流程     | 母 AI 编排模块 | `ExecutionLayerInput`                                                                                                     | `MainAgentEvent`                          | 全局数据模块、目标子 Agent、LLM 管理模块                | 条件写入   | 查询事实、指代消解、调用子 Agent、接收处理结果、创建确认请求、处理返回          |
+| 执行范围内指代消解   | 母 AI 编排模块 | `raw_input`、`candidate_items`、`time_range`、`recent_messages`                                                              | `ScopeResolutionResult`                   | LLM 管理模块                                 | 否      | 只在候选事实范围内判断 `single`、`range`、`ambiguous`、`not_found`  |
+| 调用目标子 Agent | 母 AI 编排模块 | `target_agent_name`、`target_function_name`、`SubAgentInputBase`                                                            | `AgentResponseEnvelope`                   | 目标子 Agent                                | 否      | 程序按注册表确定性分发；子 Agent 只做数据处理，不直接查库或写库               |
+| 创建待确认写入请求   | 母 AI 编排模块 | `source_message_id`、`action`、`target_type`、`target_id?`、`payload`、`preview_text`                                         | `write_request_id`、`confirmation_payload` | 全局数据模块                                   | 是，写入请求 | 母 AI 执行层基于处理结果生成确认门禁                                    |
+| 处理写入确认决定    | WS 网关     | `write_request_id`、`decision`、`idempotency_key`                                                                           | `WriteDecisionResult`                     | 全局数据模块                                   | 确认时写入  | 用户确认后由数据模块事务落盘                                        |
 
 ### 8.2 子 Agent
 
-| 模块          | 函数名称      | 调用方       | 入参                                                                                                                                  | 出参                                                                   | 是否写入 | 说明                                       |
-| ----------- | --------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- | ---- | ---------------------------------------- |
-| 日程待办 Agent  | 生成事项操作候选  | 母 AI 编排模块 | `user_id`、`raw_input`、`time_range`、`recent_messages`、`action=create/update/delete/query`、`candidate_items?`                         | `AgentResponseEnvelope(result=item_operation_candidate, db_action?)` | 否    | 生成日程、待办、子任务基础 CRUD 候选                    |
-| 反馈 Agent    | 生成执行反馈候选  | 母 AI 编排模块 | `user_id`、`raw_input`、`time_range`、`recent_messages`、`candidate_items`                                                              | `AgentResponseEnvelope(result=feedback_candidate, db_action)`        | 否    | 在候选范围内定位目标事项并规范化反馈                       |
-| 重排 Agent    | 生成重排方案    | 母 AI 编排模块 | `user_id`、`raw_input`、`time_range`、`recent_messages`、`future_items`、`unfinished_feedbacks`、`user_profile?`、`task_profile_snapshot?` | `AgentResponseEnvelope(result=replan_candidate, db_action)`          | 否    | 生成方案，不直接应用；任务级画像只在重排时作为提示词使用             |
-| 复盘 Agent    | 生成复盘报告    | 母 AI 编排模块 | `user_id`、`raw_input`、`time_range`、`recent_messages`、`review_facts`、`review_type`                                                   | `AgentResponseEnvelope(result=review_text)`                          | 否    | 基于事实数据生成文本复盘                             |
-| 长任务拆分 Agent | 生成长任务拆分候选 | 母 AI 编排模块 | `user_id`、`raw_input`、`time_range`、`recent_messages`、`user_profile?`                                                                | `AgentResponseEnvelope(result=GoalSplitCandidate, db_action)`        | 否    | 输出宏观规划文本、近期子任务候选和任务级画像总结；确认后与长目标创建数据一并落盘 |
+| 模块          | 函数名称      | 调用方       | 入参                                                                                                                                  | 出参                                                       | 是否写入 | 说明                                        |
+| ----------- | --------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- | ---- | ----------------------------------------- |
+| 日程待办 Agent  | 生成事项操作候选  | 母 AI 编排模块 | `user_id`、`raw_input`、`time_range`、`recent_messages`、`action=create/update/delete/query`、`candidate_items?`                         | `AgentResponseEnvelope(result=item_operation_candidate)` | 否    | 基于母 AI 装配好的候选上下文生成日程、待办、子任务基础 CRUD 结果     |
+| 反馈 Agent    | 生成执行反馈候选  | 母 AI 编排模块 | `user_id`、`raw_input`、`time_range`、`recent_messages`、`candidate_items`                                                              | `AgentResponseEnvelope(result=feedback_candidate)`       | 否    | 基于母 AI 提供的候选事实定位目标事项并规范化反馈                |
+| 重排 Agent    | 生成重排方案    | 母 AI 编排模块 | `user_id`、`raw_input`、`time_range`、`recent_messages`、`future_items`、`unfinished_feedbacks`、`user_profile?`、`task_profile_snapshot?` | `AgentResponseEnvelope(result=replan_candidate)`         | 否    | 基于母 AI 提供的事实与画像生成方案，不直接应用                 |
+| 复盘 Agent    | 生成复盘报告    | 母 AI 编排模块 | `user_id`、`raw_input`、`time_range`、`recent_messages`、`review_facts`、`review_type`                                                   | `AgentResponseEnvelope(result=review_text)`              | 否    | 基于母 AI 提供的事实数据生成文本复盘                      |
+| 长任务拆分 Agent | 生成长任务拆分候选 | 母 AI 编排模块 | `user_id`、`raw_input`、`time_range`、`recent_messages`、`user_profile?`                                                                | `AgentResponseEnvelope(result=GoalSplitCandidate)`       | 否    | 输出宏观规划文本、近期子任务候选和任务级画像总结；确认与落盘由母 AI 执行层完成 |
 
 子 Agent 入参基线：
 
 | 子 Agent     | 必填参数                                                                                       | 条件参数                                   | 说明                                                                      |
 | ----------- | ------------------------------------------------------------------------------------------ | -------------------------------------- | ----------------------------------------------------------------------- |
-| 日程待办 Agent  | `user_id`、`raw_input`、`time_range`、`recent_messages`、`parsed_params.action`                | `candidate_items`                      | `create` 不需要候选事项；`update/delete/query` 需要执行层先粗筛候选                       |
+| 日程待办 Agent  | `user_id`、`raw_input`、`time_range`、`recent_messages`、`parsed_params.action`                | `candidate_items`                      | `create` 不需要候选事项；`update/delete/query` 的候选范围由执行层预先装配               |
 | 反馈 Agent    | `user_id`、`raw_input`、`time_range`、`recent_messages`、`candidate_items`                     | 无                                      | 反馈目标必须来自执行层提供的候选事实，子 Agent 不查库                                          |
-| 重排 Agent    | `user_id`、`raw_input`、`time_range`、`recent_messages`、`future_items`、`unfinished_feedbacks` | `user_profile`、`task_profile_snapshot` | `time_range` 用于限定重排影响范围，未来事项由执行层查询；任务级画像只读取已落盘快照                        |
+| 重排 Agent    | `user_id`、`raw_input`、`time_range`、`recent_messages`、`future_items`、`unfinished_feedbacks` | `user_profile`、`task_profile_snapshot` | `time_range` 用于限定重排影响范围，未来事项由执行层查询并装配；任务级画像只读取已落盘快照                        |
 | 复盘 Agent    | `user_id`、`raw_input`、`time_range`、`recent_messages`、`review_facts`、`review_type`          | `long_goal_id`                         | 复盘只基于执行层给定事实生成文本，不默认写库                                                  |
-| 长任务拆分 Agent | `user_id`、`raw_input`、`time_range`、`recent_messages`、`user_profile`                        | 无                                      | 输出 `plan_overview`、近期子任务候选和 `task_profile_summary`；长期宏观规划与任务级画像在确认后同步落盘 |
+| 长任务拆分 Agent | `user_id`、`raw_input`、`time_range`、`recent_messages`、`user_profile`                        | 无                                      | 输出 `plan_overview`、近期子任务候选和 `task_profile_summary`；长期宏观规划与任务级画像由执行层确认落盘 |
 
-子 Agent 出参统一使用 `AgentResponseEnvelope`。长任务拆分 Agent 还必须额外返回 `task_profile_summary`，用于在创建长目标时与长目标数据一并落盘。如果 `db_action` 非空，则 `isNeedUser` 必须为 `true`；否则母 AI 编排模块直接拦截为 `execution.error`。
+子 Agent 出参统一使用 `AgentResponseEnvelope`。长任务拆分 Agent 还必须额外返回 `task_profile_summary`，用于在创建长目标时与长目标数据一并落盘。子 Agent 不输出数据库动作，不负责创建 `write_requests`；若其结果会引发写入，是否进入确认门禁由母 AI 执行层判断。
 
 ### 8.3 公共基础模块
 
@@ -439,7 +478,7 @@ WebSocket /ws/v1/conversation
 | 全局数据模块     | 应用已确认写入         | 母 AI 编排模块            | `write_request_id`、`decision`、`idempotency_key`、`confirmed_by`           | `WriteDecisionResult`             | 是      | 校验确认后事务写入业务事实           |
 | LLM 管理模块   | 调用结构化模型         | 母 AI 编排模块、子 Agent    | `prompt_name`、`messages`、`output_schema`、`model_config?`                 | `structured_output`、`trace_id`    | 否      | 所有模型调用统一入口              |
 | LLM 管理模块   | 渲染子 Agent 能力提示词 | 母 AI 编排模块            | `list[AgentFunctionDefinition]`                                          | `prompt_fragment`                 | 否      | 程序维护能力表，渲染注入系统提示词       |
-| 对象存储       | 上传原始媒体文件        | 前端交互与展示模块            | `user_id`、`file`、`file_type`                                             | `source_url`、`object_key`         | 是，对象存储 | 不做识别和业务理解               |
+| 对象存储       | 上传原始媒体文件        | 母 AI 编排模块            | `user_id`、`file`、`file_type=image/audio`                                 | `source_url`、`object_key`         | 是，对象存储 | 不做识别和业务理解               |
 | OCR 识别模块   | 识别图片文本          | 母 AI 编排模块            | `source_url`                                                             | `recognized_text`、`status`        | 否      | 图片到文本                   |
 | ASR 语音识别模块 | 识别语音文本          | 母 AI 编排模块            | `source_url`                                                             | `recognized_text`、`status`        | 否      | 语音到文本                   |
 | 用户账号模块     | 获取当前用户          | 前端交互与展示模块、母 AI 编排模块  | 登录凭证                                                                     | `user_id`、`business_user_id`      | 否      | 鉴权和用户归属                 |
@@ -455,6 +494,7 @@ sequenceDiagram
 
     participant U as 用户
     participant FE as 前端交互与展示模块
+    participant API as 统一输入提交接口
     participant OSS as 对象存储
     participant WS as WebSocket
     participant MA as 母AI编排模块
@@ -466,25 +506,25 @@ sequenceDiagram
 
     alt 文本输入
         U->>FE: 输入文本
-        FE->>WS: dialogue.input(payload)
+        FE->>API: POST /api/v1/conversation/inputs(text)
     else 语音输入
         U->>FE: 输入语音
-        FE->>OSS: HTTP 上传音频
-        OSS-->>FE: source_url
-        FE->>WS: dialogue.input(payload)
+        FE->>API: POST /api/v1/conversation/inputs(audio)
     else 图片输入
         U->>FE: 上传图片
-        FE->>OSS: HTTP 上传图片
-        OSS-->>FE: source_url
-        FE->>WS: dialogue.input(payload)
+        FE->>API: POST /api/v1/conversation/inputs(image)
     end
 
-    WS->>MA: 转发输入事件
+    API->>MA: 统一输入提交
 
-    alt modality=voice_asr
+    alt modality=audio
+        MA->>OSS: 上传音频
+        OSS-->>MA: source_url
         MA->>ASR: 识别语音(source_url)
         ASR-->>MA: recognized_text
-    else modality=image_ocr
+    else modality=image
+        MA->>OSS: 上传图片
+        OSS-->>MA: source_url
         MA->>OCR: 识别图片(source_url)
         OCR-->>MA: recognized_text
     else modality=text
@@ -493,6 +533,7 @@ sequenceDiagram
 
     MA->>DATA: 保存对话消息(normalized_text, source_url)
     DATA-->>MA: source_message_id
+    API-->>FE: HTTP accepted(source_message_id)
     MA->>DATA: 查询最近20条对话(user_id)
     DATA-->>MA: recent_messages
     MA->>LLM: 意图识别 + 参数解析(能力表, normalized_text, recent_messages)
@@ -531,7 +572,7 @@ sequenceDiagram
                 MA-->>WS: execution.result
                 WS-->>FE: 展示结果
             else 需要写入确认
-                MA->>DATA: 创建写入请求(db_action)
+                MA->>DATA: 创建写入请求
                 DATA-->>MA: write_request_id
                 MA-->>WS: write.confirmation_required
                 WS-->>FE: 展示确认卡片
@@ -643,9 +684,9 @@ sequenceDiagram
 | `user_id` | `uuid` | 是 | 用户 ID |
 | `message_index` | `integer` | 是 | 单一对话框内递增序号 |
 | `role` | `text` | 是 | `user` / `assistant` / `system` / `tool` |
-| `modality` | `text` | 否 | `text` / `voice_asr` / `image_ocr` |
+| `modality` | `text` | 否 | `text` / `image` / `audio` |
 | `raw_content` | `text` | 是 | 文本原文、ASR 文本或 OCR 文本 |
-| `source_url` | `text` | 否 | 原始图片或音频 URL |
+| `source_url` | `text` | 否 | 原始媒体 URL |
 | `metadata` | `jsonb` | 是 | 统一消息元数据，保存消息类型、追问状态、回填关联和执行上下文 |
 | `created_at` | `timestamptz` | 是 | 创建时间 |
 
@@ -768,340 +809,3 @@ sequenceDiagram
 | `decision` | `text` | 是 | `confirmed` / `rejected` |
 | `idempotency_key` | `text` | 是 | 确认事件幂等键 |
 | `created_at` | `timestamptz` | 是 | 确认时间 |
-
-##sql脚本
-```sql
--- TimeFlow MVP minimal PostgreSQL schema
--- Step 1: create database manually if needed
---   CREATE DATABASE timeflow;
--- Step 2: connect to the timeflow database, then run this script.
-
-CREATE SCHEMA IF NOT EXISTS timeflow;
-SET search_path TO timeflow;
-
-CREATE EXTENSION IF NOT EXISTS pgcrypto;
-
--- -----------------------------
--- Shared helper
--- -----------------------------
-
-CREATE OR REPLACE FUNCTION timeflow.set_write_request_payload_hash()
-RETURNS trigger
-LANGUAGE plpgsql
-AS $$
-BEGIN
-    NEW.payload_hash := encode(digest(COALESCE(NEW.payload::text, '{}'), 'sha256'), 'hex');
-    RETURN NEW;
-END;
-$$;
-
--- -----------------------------
--- Core tables
--- -----------------------------
-
-CREATE TABLE IF NOT EXISTS users (
-    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    business_user_id text NOT NULL,
-    email text NOT NULL,
-    password_hash text NOT NULL,
-    display_name text,
-    status text NOT NULL DEFAULT 'active',
-    is_deleted boolean NOT NULL DEFAULT false,
-    deleted_at timestamptz,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    updated_at timestamptz NOT NULL DEFAULT now(),
-    CONSTRAINT users_business_user_id_uq UNIQUE (business_user_id),
-    CONSTRAINT users_email_uq UNIQUE (email),
-    CONSTRAINT users_status_check CHECK (status IN ('active', 'disabled')),
-    CONSTRAINT users_soft_delete_check CHECK (
-        (is_deleted = false AND deleted_at IS NULL)
-        OR (is_deleted = true AND deleted_at IS NOT NULL)
-    )
-);
-
-CREATE TABLE IF NOT EXISTS user_profiles (
-    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    user_id uuid NOT NULL,
-    profile_data jsonb NOT NULL DEFAULT '{}'::jsonb,
-    version integer NOT NULL DEFAULT 1,
-    is_deleted boolean NOT NULL DEFAULT false,
-    deleted_at timestamptz,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    updated_at timestamptz NOT NULL DEFAULT now(),
-    CONSTRAINT user_profiles_user_fk FOREIGN KEY (user_id)
-        REFERENCES users (id) ON DELETE CASCADE,
-    CONSTRAINT user_profiles_user_id_uq UNIQUE (user_id),
-    CONSTRAINT user_profiles_profile_object CHECK (jsonb_typeof(profile_data) = 'object'),
-    CONSTRAINT user_profiles_soft_delete_check CHECK (
-        (is_deleted = false AND deleted_at IS NULL)
-        OR (is_deleted = true AND deleted_at IS NOT NULL)
-    )
-);
-
-CREATE TABLE IF NOT EXISTS long_goals (
-    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    user_id uuid NOT NULL,
-    title text NOT NULL,
-    description text,
-    plan_overview text,
-    start_at timestamptz,
-    deadline_at timestamptz,
-    status text NOT NULL DEFAULT 'active',
-    version integer NOT NULL DEFAULT 1,
-    is_deleted boolean NOT NULL DEFAULT false,
-    deleted_at timestamptz,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    updated_at timestamptz NOT NULL DEFAULT now(),
-    CONSTRAINT long_goals_user_fk FOREIGN KEY (user_id)
-        REFERENCES users (id) ON DELETE CASCADE,
-    CONSTRAINT long_goals_user_id_uq UNIQUE (user_id, id),
-    CONSTRAINT long_goals_title_not_blank CHECK (length(btrim(title)) > 0),
-    CONSTRAINT long_goals_status_check CHECK (status IN ('active', 'completed', 'cancelled')),
-    CONSTRAINT long_goals_version_positive CHECK (version > 0),
-    CONSTRAINT long_goals_soft_delete_check CHECK (
-        (is_deleted = false AND deleted_at IS NULL)
-        OR (is_deleted = true AND deleted_at IS NOT NULL)
-    )
-);
-
-CREATE TABLE IF NOT EXISTS task_items (
-    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    user_id uuid NOT NULL,
-    long_goal_id uuid,
-    item_type text NOT NULL,
-    title text NOT NULL,
-    description text,
-    start_at timestamptz,
-    end_at timestamptz,
-    due_at timestamptz,
-    status text NOT NULL DEFAULT 'planned',
-    version integer NOT NULL DEFAULT 1,
-    is_deleted boolean NOT NULL DEFAULT false,
-    deleted_at timestamptz,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    updated_at timestamptz NOT NULL DEFAULT now(),
-    CONSTRAINT task_items_user_fk FOREIGN KEY (user_id)
-        REFERENCES users (id) ON DELETE CASCADE,
-    CONSTRAINT task_items_user_id_uq UNIQUE (user_id, id),
-    CONSTRAINT task_items_goal_fk FOREIGN KEY (user_id, long_goal_id)
-        REFERENCES long_goals (user_id, id) ON DELETE CASCADE,
-    CONSTRAINT task_items_item_type_check CHECK (item_type IN ('schedule', 'todo', 'subtask')),
-    CONSTRAINT task_items_status_check CHECK (status IN ('planned', 'in_progress', 'completed', 'cancelled', 'deferred')),
-    CONSTRAINT task_items_title_not_blank CHECK (length(btrim(title)) > 0),
-    CONSTRAINT task_items_version_positive CHECK (version > 0),
-    CONSTRAINT task_items_soft_delete_check CHECK (
-        (is_deleted = false AND deleted_at IS NULL)
-        OR (is_deleted = true AND deleted_at IS NOT NULL)
-    ),
-    CONSTRAINT task_items_long_goal_binding_check CHECK (
-        (item_type = 'subtask' AND long_goal_id IS NOT NULL)
-        OR (item_type IN ('schedule', 'todo') AND long_goal_id IS NULL)
-    )
-);
-
-CREATE TABLE IF NOT EXISTS conversation_messages (
-    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    user_id uuid NOT NULL,
-    message_index integer NOT NULL,
-    role text NOT NULL,
-    modality text,
-    raw_content text NOT NULL,
-    source_url text,
-    metadata jsonb NOT NULL DEFAULT '{}'::jsonb,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    CONSTRAINT conversation_messages_user_fk FOREIGN KEY (user_id)
-        REFERENCES users (id) ON DELETE CASCADE,
-    CONSTRAINT conversation_messages_user_id_uq UNIQUE (user_id, id),
-    CONSTRAINT conversation_messages_index_positive CHECK (message_index > 0),
-    CONSTRAINT conversation_messages_user_index_uq UNIQUE (user_id, message_index),
-    CONSTRAINT conversation_messages_role_check CHECK (role IN ('user', 'assistant', 'system', 'tool')),
-    CONSTRAINT conversation_messages_modality_check CHECK (modality IS NULL OR modality IN ('text', 'voice_asr', 'image_ocr')),
-    CONSTRAINT conversation_messages_source_url_check CHECK (
-        (modality = 'text' AND source_url IS NULL)
-        OR (modality IN ('voice_asr', 'image_ocr') AND source_url IS NOT NULL)
-        OR (modality IS NULL AND source_url IS NULL)
-    ),
-    CONSTRAINT conversation_messages_metadata_object CHECK (jsonb_typeof(metadata) = 'object')
-);
-
-COMMENT ON COLUMN conversation_messages.metadata IS
-'扁平化 JSON 元数据，保存 schema_version、message_kind、client_message_id、question_id、question_status、question_type、expires_at、reply_to_question_id、target_agent_name、target_function_name、missing_fields、parsed_params、time_range、write_request_id、decision 等固定键。';
-
-CREATE TABLE IF NOT EXISTS feedback_records (
-    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    user_id uuid NOT NULL,
-    task_item_id uuid NOT NULL,
-    source_message_id uuid,
-    feedback_status text NOT NULL,
-    normalized_feedback text NOT NULL,
-    duration_minutes integer,
-    occurred_at timestamptz NOT NULL,
-    is_deleted boolean NOT NULL DEFAULT false,
-    deleted_at timestamptz,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    updated_at timestamptz NOT NULL DEFAULT now(),
-    CONSTRAINT feedback_records_user_fk FOREIGN KEY (user_id)
-        REFERENCES users (id) ON DELETE CASCADE,
-    CONSTRAINT feedback_records_user_id_uq UNIQUE (user_id, id),
-    CONSTRAINT feedback_records_task_fk FOREIGN KEY (user_id, task_item_id)
-        REFERENCES task_items (user_id, id) ON DELETE RESTRICT,
-    CONSTRAINT feedback_records_message_fk FOREIGN KEY (user_id, source_message_id)
-        REFERENCES conversation_messages (user_id, id) ON DELETE SET NULL,
-    CONSTRAINT feedback_records_status_check CHECK (
-        feedback_status IN ('completed', 'not_completed', 'partially_completed', 'deferred', 'cancelled')
-    ),
-    CONSTRAINT feedback_records_duration_check CHECK (duration_minutes IS NULL OR duration_minutes >= 0),
-    CONSTRAINT feedback_records_soft_delete_check CHECK (
-        (is_deleted = false AND deleted_at IS NULL)
-        OR (is_deleted = true AND deleted_at IS NOT NULL)
-    )
-);
-
-CREATE TABLE IF NOT EXISTS task_profile_snapshots (
-    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    user_id uuid NOT NULL,
-    long_goal_id uuid NOT NULL,
-    profile_summary text NOT NULL,
-    source_message_id uuid NOT NULL,
-    version integer NOT NULL DEFAULT 1,
-    is_deleted boolean NOT NULL DEFAULT false,
-    deleted_at timestamptz,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    updated_at timestamptz NOT NULL DEFAULT now(),
-    CONSTRAINT task_profile_snapshots_user_fk FOREIGN KEY (user_id)
-        REFERENCES users (id) ON DELETE CASCADE,
-    CONSTRAINT task_profile_snapshots_user_goal_uq UNIQUE (user_id, long_goal_id),
-    CONSTRAINT task_profile_snapshots_goal_fk FOREIGN KEY (user_id, long_goal_id)
-        REFERENCES long_goals (user_id, id) ON DELETE RESTRICT,
-    CONSTRAINT task_profile_snapshots_message_fk FOREIGN KEY (user_id, source_message_id)
-        REFERENCES conversation_messages (user_id, id) ON DELETE RESTRICT,
-    CONSTRAINT task_profile_snapshots_version_positive CHECK (version > 0),
-    CONSTRAINT task_profile_snapshots_soft_delete_check CHECK (
-        (is_deleted = false AND deleted_at IS NULL)
-        OR (is_deleted = true AND deleted_at IS NOT NULL)
-    )
-);
-
-CREATE TABLE IF NOT EXISTS write_requests (
-    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    user_id uuid NOT NULL,
-    source_message_id uuid,
-    action text NOT NULL,
-    target_type text NOT NULL,
-    target_id uuid,
-    payload jsonb NOT NULL DEFAULT '{}'::jsonb,
-    payload_hash text NOT NULL DEFAULT '',
-    preview_text text NOT NULL,
-    status text NOT NULL DEFAULT 'pending',
-    idempotency_key text NOT NULL,
-    base_version integer,
-    expires_at timestamptz,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    updated_at timestamptz NOT NULL DEFAULT now(),
-    CONSTRAINT write_requests_user_fk FOREIGN KEY (user_id)
-        REFERENCES users (id) ON DELETE CASCADE,
-    CONSTRAINT write_requests_user_id_uq UNIQUE (user_id, id),
-    CONSTRAINT write_requests_message_fk FOREIGN KEY (user_id, source_message_id)
-        REFERENCES conversation_messages (user_id, id) ON DELETE SET NULL,
-    CONSTRAINT write_requests_action_check CHECK (action IN ('create', 'update', 'delete', 'feedback', 'replan', 'goal_split')),
-    CONSTRAINT write_requests_target_type_check CHECK (target_type IN ('task_item', 'long_goal', 'feedback', 'profile')),
-    CONSTRAINT write_requests_payload_object CHECK (jsonb_typeof(payload) IN ('object', 'array')),
-    CONSTRAINT write_requests_preview_not_blank CHECK (length(btrim(preview_text)) > 0),
-    CONSTRAINT write_requests_status_check CHECK (status IN ('pending', 'confirmed', 'rejected', 'applied', 'expired')),
-    CONSTRAINT write_requests_idempotency_not_blank CHECK (length(btrim(idempotency_key)) > 0),
-    CONSTRAINT write_requests_base_version_positive CHECK (base_version IS NULL OR base_version > 0)
-);
-
-CREATE UNIQUE INDEX IF NOT EXISTS write_requests_user_idempotency_uq
-    ON write_requests (user_id, idempotency_key);
-
-DROP TRIGGER IF EXISTS write_requests_payload_hash ON write_requests;
-CREATE TRIGGER write_requests_payload_hash
-BEFORE INSERT OR UPDATE OF payload ON write_requests
-FOR EACH ROW EXECUTE FUNCTION timeflow.set_write_request_payload_hash();
-
-CREATE TABLE IF NOT EXISTS operation_confirmations (
-    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    user_id uuid NOT NULL,
-    write_request_id uuid NOT NULL,
-    decision text NOT NULL,
-    idempotency_key text NOT NULL,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    CONSTRAINT operation_confirmations_user_fk FOREIGN KEY (user_id)
-        REFERENCES users (id) ON DELETE CASCADE,
-    CONSTRAINT operation_confirmations_user_id_uq UNIQUE (user_id, id),
-    CONSTRAINT operation_confirmations_request_fk FOREIGN KEY (user_id, write_request_id)
-        REFERENCES write_requests (user_id, id) ON DELETE RESTRICT,
-    CONSTRAINT operation_confirmations_decision_check CHECK (decision IN ('confirmed', 'rejected')),
-    CONSTRAINT operation_confirmations_idempotency_not_blank CHECK (length(btrim(idempotency_key)) > 0),
-    CONSTRAINT operation_confirmations_user_request_uq UNIQUE (user_id, write_request_id)
-);
-
--- -----------------------------
--- Indexes
--- -----------------------------
-
-CREATE INDEX IF NOT EXISTS user_profiles_user_idx
-    ON user_profiles (user_id);
-
-CREATE INDEX IF NOT EXISTS long_goals_user_status_idx
-    ON long_goals (user_id, status, updated_at DESC);
-
-CREATE INDEX IF NOT EXISTS task_items_user_time_idx
-    ON task_items (user_id, start_at, end_at);
-
-CREATE INDEX IF NOT EXISTS task_items_user_type_status_idx
-    ON task_items (user_id, item_type, status, updated_at DESC);
-
-CREATE INDEX IF NOT EXISTS task_items_goal_idx
-    ON task_items (user_id, long_goal_id, due_at);
-
-CREATE INDEX IF NOT EXISTS conversation_messages_window_idx
-    ON conversation_messages (user_id, message_index DESC);
-
-CREATE INDEX IF NOT EXISTS conversation_messages_kind_idx
-    ON conversation_messages (user_id, ((metadata->>'message_kind')), created_at DESC);
-
-CREATE UNIQUE INDEX IF NOT EXISTS conversation_messages_client_message_uq
-    ON conversation_messages (user_id, ((metadata->>'client_message_id')))
-    WHERE (metadata->>'client_message_id') IS NOT NULL;
-
-CREATE INDEX IF NOT EXISTS conversation_messages_question_idx
-    ON conversation_messages (user_id, ((metadata->>'question_id')))
-    WHERE (metadata->>'question_id') IS NOT NULL;
-
-CREATE INDEX IF NOT EXISTS conversation_messages_reply_question_idx
-    ON conversation_messages (user_id, ((metadata->>'reply_to_question_id')))
-    WHERE (metadata->>'reply_to_question_id') IS NOT NULL;
-
-CREATE INDEX IF NOT EXISTS conversation_messages_question_status_idx
-    ON conversation_messages (user_id, ((metadata->>'question_status')), created_at DESC)
-    WHERE (metadata->>'question_status') IS NOT NULL;
-
-CREATE INDEX IF NOT EXISTS feedback_records_user_time_idx
-    ON feedback_records (user_id, occurred_at DESC);
-
-CREATE INDEX IF NOT EXISTS task_profile_snapshots_goal_time_idx
-    ON task_profile_snapshots (user_id, long_goal_id, updated_at DESC);
-
-CREATE INDEX IF NOT EXISTS write_requests_user_status_idx
-    ON write_requests (user_id, status, created_at DESC);
-
-CREATE INDEX IF NOT EXISTS operation_confirmations_user_time_idx
-    ON operation_confirmations (user_id, created_at DESC);
-
--- -----------------------------
--- Comments
--- -----------------------------
-
-COMMENT ON TABLE conversation_messages IS
-'保存对话消息、ASR 文本、OCR 文本和原始媒体 URL；id 即 source_message_id，metadata 保存消息状态机。';
-
-COMMENT ON TABLE write_requests IS
-'保存所有需要用户确认的 AI 或手动写入候选。';
-
-COMMENT ON TABLE task_profile_snapshots IS
-'保存长任务拆分时写入的任务级画像当前快照。';
-
-```
-
