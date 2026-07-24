@@ -104,7 +104,28 @@ class WsEnvelope(BaseModel):
 | `timestamp` | 消息产生时间         | 消息发送方 |
 | `payload`   | 当前消息的业务数据与关联字段 | 消息发送方 |
 
-### 5.2 WS 推送 / 控制消息
+### 5.2 WS 连接身份绑定
+
+WS 与 HTTP 统一输入接口使用同一套 JWT 鉴权。服务端通过 JWT 解析出 `user_id`，并用 `user_id` 作为 MVP 阶段的连接路由键。
+
+| 环节 | 处理规则 |
+| --- | --- |
+| WS 建立连接 | 前端在 WS 握手时携带 JWT；服务端校验成功后解析出 `user_id` |
+| 连接登记 | WS 网关维护 `active_connections[user_id] = websocket_connection` |
+| HTTP 输入提交 | `POST /api/v1/conversation/inputs` 同样携带 JWT；服务端解析出同一个 `user_id` |
+| 结果推送 | 母 AI 处理完成后，WS 网关根据 `user_id` 找到当前连接，并推送携带 `source_message_id` 的处理结果 |
+| 消息关联 | 前端使用 `source_message_id` 判断 WS 结果对应哪一次统一输入 |
+| 无活跃连接 | 主要结果仍应写入可恢复的对话状态；前端重新连接后通过 `conversation/snapshot` 或 `transport.resume` 恢复 |
+| 多端登录 | MVP 默认同一 `user_id` 只保留最近一个活跃连接；后续如支持多端，再扩展为 `active_connections[user_id][client_instance_id]` |
+
+因此，服务端识别客户端依赖两层绑定：
+
+```text
+JWT -> user_id -> active websocket connection
+source_message_id -> 本次用户输入及其处理结果
+```
+
+### 5.3 WS 推送 / 控制消息
 
 | 类型                                        | 方向       | 所属阶段   | 说明                       |
 | ----------------------------------------- | -------- | ------ | ------------------------ |
@@ -123,7 +144,7 @@ class WsEnvelope(BaseModel):
 | `transport.ping` / `transport.pong`       | 双向       | 传输层    | 心跳                       |
 | `transport.resume` / `transport.snapshot` | 双向       | 传输层    | 连接恢复与状态同步                |
 
-### 5.3 统一输入提交 payload
+### 5.4 统一输入提交 payload
 
 ```python
 InputModality = Literal["text", "image", "audio"]
@@ -395,7 +416,7 @@ class ScopeResolutionResult(BaseModel):
 WebSocket /ws/v1/conversation
 ```
 
-说明：WS 握手必须携带 JWT；前端建立连接时通过 `Authorization: Bearer <token>` 或等价握手认证方式完成鉴权，未登录或 token 失效时不允许进入对话链路。
+说明：WS 握手必须携带 JWT；前端建立连接时通过 `Authorization: Bearer <token>` 或等价握手认证方式完成鉴权，未登录或 token 失效时不允许进入对话链路。鉴权成功后，WS 网关必须将解析出的 `user_id` 绑定到当前连接；后续 HTTP 统一输入接口使用同一 JWT 得到同一个 `user_id`，母 AI 处理结果再通过该 `user_id` 路由到当前 WS 连接。
 
 | WS 事件                         | 方向       | payload 字段                                                                                  | JWT 认证 | 是否写入  | 说明                                    |
 | ----------------------------- | -------- | ------------------------------------------------------------------------------------------- | ------ | ----- | ------------------------------------- |
@@ -503,6 +524,7 @@ sequenceDiagram
 
     participant U as 用户
     participant FE as 前端交互与展示模块
+    participant AUTH as 用户账号模块
     participant API as 统一输入提交接口
     participant OSS as 对象存储
     participant WS as WebSocket
@@ -513,18 +535,26 @@ sequenceDiagram
     participant LLM as LLM管理模块
     participant SA as 目标子Agent
 
+    FE->>WS: 建立 WS 连接(JWT)
+    WS->>AUTH: 校验 JWT
+    AUTH-->>WS: user_id
+    WS->>WS: 登记 active_connections[user_id]
+    WS-->>FE: 连接成功
+
     alt 文本输入
         U->>FE: 输入文本
-        FE->>API: POST /api/v1/conversation/inputs(text)
+        FE->>API: POST /api/v1/conversation/inputs(text, JWT)
     else 语音输入
         U->>FE: 输入语音
-        FE->>API: POST /api/v1/conversation/inputs(audio)
+        FE->>API: POST /api/v1/conversation/inputs(audio, JWT)
     else 图片输入
         U->>FE: 上传图片
-        FE->>API: POST /api/v1/conversation/inputs(image)
+        FE->>API: POST /api/v1/conversation/inputs(image, JWT)
     end
 
-    API->>MA: 统一输入提交
+    API->>AUTH: 校验 JWT
+    AUTH-->>API: user_id
+    API->>MA: 统一输入提交(user_id)
 
     alt modality=audio
         MA->>OSS: 上传音频
@@ -551,16 +581,16 @@ sequenceDiagram
     alt 长任务拆分且无可复用问答
         MA->>LLM: 生成长任务拆分问题
         LLM-->>MA: ClarificationRequest(mode=batch)
-        MA-->>WS: dialogue.clarification
+        MA-->>WS: dialogue.clarification(user_id, source_message_id)
         WS-->>FE: 一次性展示拆分问题
     else 参数缺失或回答无效
         MA->>LLM: 生成反问(missing_fields)
         LLM-->>MA: ClarificationRequest
-        MA-->>WS: dialogue.clarification
+        MA-->>WS: dialogue.clarification(user_id, source_message_id)
         WS-->>FE: 展示追问
     else 参数完整
-        MA-->>WS: dialogue.decision
-        MA-->>WS: execution.processing
+        MA-->>WS: dialogue.decision(user_id, source_message_id)
+        MA-->>WS: execution.processing(user_id, source_message_id)
         MA->>DATA: 按 time_range 查询候选事实
         DATA-->>MA: candidate_facts
         opt 存在候选歧义
@@ -569,7 +599,7 @@ sequenceDiagram
         end
 
         alt 仍需用户选择
-            MA-->>WS: selection.required
+            MA-->>WS: selection.required(user_id, source_message_id)
             WS-->>FE: 展示候选
             U->>FE: 选择候选
             FE->>WS: selection.submit
@@ -578,19 +608,19 @@ sequenceDiagram
             MA->>SA: 调用目标函数(SubAgentInput)
             SA-->>MA: AgentResponseEnvelope
             alt 仅展示
-                MA-->>WS: execution.result
+                MA-->>WS: execution.result(user_id, source_message_id)
                 WS-->>FE: 展示结果
             else 需要写入确认
                 MA->>DATA: 创建写入请求
                 DATA-->>MA: write_request_id
-                MA-->>WS: write.confirmation_required
+                MA-->>WS: write.confirmation_required(user_id, source_message_id)
                 WS-->>FE: 展示确认卡片
                 U->>FE: 确认或拒绝
                 FE->>WS: write.decide
                 WS->>MA: 处理确认决定
                 MA->>DATA: 应用已确认写入
                 DATA-->>MA: WriteDecisionResult
-                MA-->>WS: write.applied / execution.result
+                MA-->>WS: write.applied / execution.result(user_id, source_message_id)
                 WS-->>FE: 展示最终结果
             end
         end
@@ -610,7 +640,7 @@ sequenceDiagram
 | `conversation_messages` | 对话消息 | 保存文本、ASR 文本、OCR 文本和原始媒体 URL |
 | `feedback_records` | 执行反馈 | 反馈、重排、复盘的事实来源 |
 | `task_profile_snapshots` | 任务级画像 | 长任务拆分时写入的当前快照 |
-| `write_requests` | 待确认写入请求 | 所有 AI 写入候选的确认门禁 |
+| `write_requests` | 待确认写入请求 | 所有写入候选的统一确认门禁 |
 | `operation_confirmations` | 用户确认记录 | 记录用户确认或拒绝 |
 
 ### 10.2 暂不保留表
@@ -818,5 +848,3 @@ sequenceDiagram
 | `decision` | `text` | 是 | `confirmed` / `rejected` |
 | `idempotency_key` | `text` | 是 | 确认事件幂等键 |
 | `created_at` | `timestamptz` | 是 | 确认时间 |
-
-
