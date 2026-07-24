@@ -397,24 +397,33 @@ WebSocket /ws/v1/conversation
 
 说明：WS 握手必须携带 JWT；前端建立连接时通过 `Authorization: Bearer <token>` 或等价握手认证方式完成鉴权，未登录或 token 失效时不允许进入对话链路。
 
-| WS 事件 | 方向 | payload 字段 | JWT 认证 | 是否写入 | 说明 |
-| --- | --- | --- | --- | --- | --- |
-| `dialogue.clarification` | 后端 -> 前端 | `source_message_id`、`questions`、`reason`、`mode` | 是 | 否 | 返回反问问题或长任务拆分补充问题 |
-| `dialogue.decision` | 后端 -> 前端 | `source_message_id`、`target_agent_name`、`target_function_name`、`parsed_params`、`time_range` | 是 | 否 | 告知前端母 AI 已完成输入理解 |
-| `execution.processing` | 后端 -> 前端 | `source_message_id`、`stage` | 是 | 否 | 告知前端正在进入执行编排 |
-| `selection.required` | 后端 -> 前端 | `interaction_id`、`candidate_items`、`question_text` | 是 | 否 | 多候选无法唯一定位，需要用户选择 |
-| `selection.submit` | 前端 -> 后端 | `interaction_id`、`selected_candidate_ids` | 是 | 否 | 用户从候选对象中选择 |
-| `selection.cancel` | 前端 -> 后端 | `interaction_id` | 是 | 否 | 取消中间选择 |
-| `write.confirmation_required` | 后端 -> 前端 | `write_request_id`、`confirmation_payload` | 是 | 否 | 有写入候选，需要用户确认 |
-| `write.decide` | 前端 -> 后端 | `write_request_id`、`decision=confirmed/rejected`、`idempotency_key` | 是 | 确认时写入 | 用户确认或拒绝写入 |
-| `write.applied` | 后端 -> 前端 | `write_request_id`、`status`、`applied_target_id?` | 是 | 否 | 确认写入已完成 |
-| `execution.result` | 后端 -> 前端 | `source_message_id`、`result` | 是 | 否 | 返回无需写入的展示结果 |
-| `dialogue.error` | 后端 -> 前端 | `source_message_id?`、`error_code`、`message` | 是 | 否 | 输入理解失败 |
-| `execution.error` | 后端 -> 前端 | `source_message_id?`、`error_code`、`message` | 是 | 否 | 执行编排失败 |
-| `transport.resume` | 前端 -> 后端 | `last_seen_message_id` | 是 | 否 | WS 重连握手；用于续接同一条长连接，并请求补发断线期间遗漏的流式事件 |
-| `transport.snapshot` | 后端 -> 前端 | `recent_messages`、`pending_clarification`、`last_event` | 是 | 否 | WS 重连成功后返回当前连接态摘要，仅用于本次连接续接，不替代页面首屏快照 |
+| WS 事件                         | 方向       | payload 字段                                                                                  | JWT 认证 | 是否写入  | 说明                                    |
+| ----------------------------- | -------- | ------------------------------------------------------------------------------------------- | ------ | ----- | ------------------------------------- |
+| `dialogue.clarification`      | 后端 -> 前端 | `source_message_id`、`questions`、`reason`、`mode`                                             | 是      | 否     | 返回反问问题或长任务拆分补充问题                      |
+| `dialogue.decision`           | 后端 -> 前端 | `source_message_id`、`target_agent_name`、`target_function_name`、`parsed_params`、`time_range` | 是      | 否     | 告知前端母 AI 已完成输入理解                      |
+| `execution.processing`        | 后端 -> 前端 | `source_message_id`、`stage`                                                                 | 是      | 否     | 告知前端正在进入执行编排                          |
+| `selection.required`          | 后端 -> 前端 | `interaction_id`、`candidate_items`、`question_text`                                          | 是      | 否     | 多候选无法唯一定位，需要用户选择                      |
+| `selection.submit`            | 前端 -> 后端 | `interaction_id`、`selected_candidate_ids`                                                   | 是      | 否     | 用户从候选对象中选择                            |
+| `selection.cancel`            | 前端 -> 后端 | `interaction_id`                                                                            | 是      | 否     | 取消中间选择                                |
+| `write.confirmation_required` | 后端 -> 前端 | `write_request_id`、`confirmation_payload`                                                   | 是      | 否     | 有写入候选，需要用户确认                          |
+| `write.decide`                | 前端 -> 后端 | `write_request_id`、`decision=confirmed/rejected`、`idempotency_key`                          | 是      | 确认时写入 | 用户确认或拒绝写入                             |
+| `write.applied`               | 后端 -> 前端 | `write_request_id`、`status`、`applied_target_id?`                                            | 是      | 否     | 确认写入已完成                               |
+| `execution.result`            | 后端 -> 前端 | `source_message_id`、`result`                                                                | 是      | 否     | 返回无需写入的展示结果                           |
+| `dialogue.error`              | 后端 -> 前端 | `source_message_id?`、`error_code`、`message`                                                 | 是      | 否     | 输入理解失败                                |
+| `execution.error`             | 后端 -> 前端 | `source_message_id?`、`error_code`、`message`                                                 | 是      | 否     | 执行编排失败                                |
+| `transport.resume`            | 前端 -> 后端 | `last_seen_message_id`                                                                      | 是      | 否     | WS 重连握手；用于续接同一条长连接，并请求补发断线期间遗漏的流式事件   |
+| `transport.snapshot`          | 后端 -> 前端 | `recent_messages`、`pending_clarification`、`last_event`                                      | 是      | 否     | WS 重连成功后返回当前连接态摘要，仅用于本次连接续接，不替代页面首屏快照 |
 
 说明：`client_message_id`、`reply_to_question_id`、`source_message_id`、`trace_id` 统一放在 `payload` 中，不再拆到顶层字段；初始文本和文件输入不通过 WS 发送，统一走 `POST /api/v1/conversation/inputs`。
+
+断开与重连约定：
+
+| 场景          | 前端判断                                                                    | 系统处理                                |
+| ----------- | ----------------------------------------------------------------------- | ----------------------------------- |
+| 服务端主动关闭     | `ws.onclose` 收到正常 close frame，`code=1000` / `1001` 等，通常 `wasClean=true` | 前端可直接显示正常结束，不强制重连                   |
+| 鉴权失效关闭      | `code=1008`，`reason` 标记 token 失效或未授权                                    | 前端跳转登录或刷新 token，不进入普通重连             |
+| 服务端异常关闭     | `code=1011` 或无正常 close frame                                            | 前端进入重连流程，并携带 `last_seen_message_id` |
+| 网络中断 / 代理中断 | 通常表现为 `code=1006` 或 `wasClean=false`                                    | 前端进入重连流程，并请求 `transport.resume`     |
 
 恢复边界说明：
 
@@ -809,3 +818,5 @@ sequenceDiagram
 | `decision` | `text` | 是 | `confirmed` / `rejected` |
 | `idempotency_key` | `text` | 是 | 确认事件幂等键 |
 | `created_at` | `timestamptz` | 是 | 确认时间 |
+
+
