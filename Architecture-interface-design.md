@@ -4,7 +4,7 @@
 
 1. 客户端不再独立承担全部语音理解和提醒编排。
 2. 客户端进入界面后建立 WebSocket 连接，作为后续实时通信主通道。
-3. 音频文件通过 HTTP 上传到服务端。
+3. 音频通过 WebSocket Binary Frame 流式传输到服务端。
 4. 服务端完成 ASR + LLM 结构化提取后，通过 WebSocket 回传结果。
 5. 客户端用统一表单完成二次确认、地理位置补全、时间补全和提醒参数补全。
 6. 日程最终落到单一 `schedules` 表中，状态和关联信息一并保存。
@@ -67,7 +67,7 @@ MVP 要验证三件事：
 语音创建流程：
 
 1. 客户端录音。
-2. 客户端通过 HTTP 上传音频文件。
+2. 客户端通过 WebSocket Binary Frame 流式发送音频。
 3. 服务端返回上传受理结果。
 4. 服务端完成 ASR。
 5. 服务端完成 LLM 结构化提取。
@@ -301,6 +301,8 @@ MVP 阶段只保留一张核心业务表。
 | `time_remind_offset_minutes` | integer | 时间提前提醒，默认 `15`min                |
 | `time_triggered_at`          | text    | 时间提醒触发时间，可为空                     |
 | `geo_triggered_at`           | text    | 地点提醒触发时间，可为空                     |
+| `system_schedule_ref_id`      | text    | 系统日历日程 ID，可为空                      |
+| `system_alarm_ref_id`         | text    | 系统闹钟 ID，可为空                         |
 | `created_at`                 | text    | 创建时间                             |
 | `updated_at`                 | text    | 更新时间                             |
 
@@ -308,7 +310,7 @@ MVP 阶段只保留一张核心业务表。
 
 1. 核心字段尽量扁平化。
 2. 语音解析草稿只通过 WS 传递，不落库。
-3. 不保存系统侧兜底对象。
+3. 仅保存系统日历日程 ID 和系统闹钟 ID，不保存其他系统侧兜底对象。
 4. 时间提醒和地理提醒可以同时存在。
 5. 只保留一张主表，MVP 不拆分额外业务表。
 6. `status` 只表达日程本体是否还有效，不表达监听中、已触发、已过期等过程状态。
@@ -351,23 +353,38 @@ scheduled -> deleted
 
 ## 7. 接口文档
 
-## 7.0 响应约定
+## 7.0 WebSocket 消息约定
 
-HTTP 接口统一使用 JSON 响应。
+业务接口统一使用 WebSocket。JSON Text Frame 承载控制消息、命令、查询、结果和错误；Binary Frame 承载音频数据。
 
-成功响应：
+客户端请求信封：
 
 ```json
 {
-  "accepted": true
+  "type": "schedule.upsert.command",
+  "request_id": "req_schedule_001",
+  "payload": {}
 }
 ```
 
-失败响应：
+服务端成功响应：
 
 ```json
 {
-  "accepted": false,
+  "type": "schedule.upsert.result",
+  "request_id": "req_schedule_001",
+  "ok": true,
+  "payload": {}
+}
+```
+
+服务端失败响应：
+
+```json
+{
+  "type": "schedule.upsert.error",
+  "request_id": "req_schedule_001",
+  "ok": false,
   "error": {
     "code": "VALIDATION_ERROR",
     "message": "请求参数不合法",
@@ -382,117 +399,135 @@ HTTP 接口统一使用 JSON 响应。
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `accepted` | boolean | 请求是否被服务端接受 |
+| `type` | string | 消息类型 |
+| `request_id` | string | 请求关联和幂等 ID |
+| `ok` | boolean | 服务端是否成功处理 |
+| `payload` | object/null | 业务数据 |
 | `error.code` | string | 程序可识别的错误码 |
 | `error.message` | string | 面向前端展示或日志记录的错误说明 |
 | `error.details` | object/null | 具体错误上下文，可为空 |
 
-MVP 常用 HTTP 状态码：
+WebSocket 业务失败不依赖 HTTP 状态码，通过 `*.error`、`ok=false` 和 `error` 对象表达。
 
-| 状态码 | 含义 |
-| --- | --- |
-| `400` | 请求参数错误 |
-| `404` | 资源不存在 |
-| `409` | 幂等请求冲突 |
-| `413` | 上传文件过大 |
-| `415` | 文件格式不支持 |
-| `500` | 服务端内部错误 |
-| `502` | 第三方服务调用失败 |
-
-WS 消息失败时，不依赖 HTTP 状态码，统一通过 `type` 和 `ok=false` 或 `*.error` 表达。
-
-## 7.1 HTTP 音频上传
-
-### 接口
-
-`POST /api/v1/audio/upload`
+## 7.1 WebSocket 音频流
 
 ### 作用
 
-1. 上传语音文件。
-2. 生成解析任务。
+1. 建立单次语音流。
+2. 使用 Binary Frame 持续发送音频分片。
 3. 触发后续 ASR + LLM 流程。
 
-### 请求方式
+### 开始音频流
 
-`multipart/form-data`
-
-### 请求参数
-
-| 字段 | 类型 | 必填 | 说明 |
-| --- | --- | --- | --- |
-| `device_id` | string | 是 | 设备 ID |
-| `request_id` | string | 是 | 本次上传请求 ID |
-| `audio_file` | file | 是 | 原始音频 |
-| `audio_format` | string | 是 | `wav` / `mp3` / `m4a` |
-| `duration_ms` | integer | 否 | 时长 |
-
-### 成功响应
+客户端发送 JSON Text Frame：
 
 ```json
 {
-  "accepted": true,
-  "job_id": "job_audio_001",
-  "request_id": "req_audio_001"
+  "type": "voice.stream.start",
+  "request_id": "req_audio_001",
+  "payload": {
+    "audio_format": "pcm_s16le",
+    "sample_rate_hz": 16000,
+    "channels": 1
+  }
+}
+```
+
+服务端响应：
+
+```json
+{
+  "type": "voice.stream.started",
+  "request_id": "req_audio_001",
+  "ok": true,
+  "payload": {
+    "stream_id": "stream_audio_001",
+    "job_id": "job_audio_001"
+  }
+}
+```
+
+### 发送音频数据
+
+`voice.stream.started` 成功后，客户端通过同一条 WebSocket 连接发送 Binary Frame。
+
+每个 Binary Frame 必须归属于当前活动的 `stream_id`。同一设备连接同一时刻只允许一个活动音频流；客户端应按服务端 ACK 和背压信号控制发送速度。
+
+### 结束音频流
+
+```json
+{
+  "type": "voice.stream.end",
+  "request_id": "req_audio_001",
+  "payload": {
+    "stream_id": "stream_audio_001"
+  }
+}
+```
+
+服务端受理：
+
+```json
+{
+  "type": "voice.stream.ended",
+  "request_id": "req_audio_001",
+  "ok": true,
+  "payload": {
+    "stream_id": "stream_audio_001",
+    "job_id": "job_audio_001",
+    "status": "processing"
+  }
 }
 ```
 
 ### 失败响应
 
-文件格式不支持：
+音频格式不支持：
 
 ```json
 {
-  "accepted": false,
+  "type": "voice.stream.error",
+  "request_id": "req_audio_001",
+  "ok": false,
   "error": {
     "code": "UNSUPPORTED_AUDIO_FORMAT",
     "message": "音频格式不支持",
     "details": {
       "audio_format": "aac",
-      "supported_formats": ["wav", "mp3", "m4a"]
+      "supported_formats": ["pcm_s16le"]
     }
   }
 }
 ```
 
-文件过大：
+音频流过大或超过时长限制：
 
 ```json
 {
-  "accepted": false,
+  "type": "voice.stream.error",
+  "request_id": "req_audio_001",
+  "ok": false,
   "error": {
-    "code": "AUDIO_FILE_TOO_LARGE",
-    "message": "音频文件过大",
+    "code": "AUDIO_STREAM_LIMIT_EXCEEDED",
+    "message": "音频流超过限制",
     "details": {
-      "max_size_mb": 20
+      "max_duration_ms": 120000
     }
   }
 }
 ```
 
-任务创建失败：
+说明：
 
-```json
-{
-  "accepted": false,
-  "error": {
-    "code": "AUDIO_JOB_CREATE_FAILED",
-    "message": "语音解析任务创建失败",
-    "details": null
-  }
-}
-```
+1. 不再提供 HTTP 音频上传接口。
+2. JSON Text Frame 只传控制信息，音频内容只通过 Binary Frame 发送。
+3. 真正的结构化结果仍通过 `voice.parse.result` 返回。
 
-### 说明
+## 7.2 WebSocket 日程创建/更新
 
-1. 接口只负责受理和入队。
-2. 真正的结构化结果通过 WS 返回。
+### 消息类型
 
-## 7.2 HTTP 日程创建/更新
-
-### 接口
-
-`POST /api/v1/schedules/upsert`
+`schedule.upsert.command`
 
 ### 作用
 
@@ -501,37 +536,67 @@ WS 消息失败时，不依赖 HTTP 状态码，统一通过 `type` 和 `ok=fals
 3. 写入最终状态。
 4. 执行时间冲突检测。
 
-### 请求参数
+### 客户端消息
 
-| 字段                           | 类型           | 必填  | 说明                 |
-| ---------------------------- | ------------ | --- | ------------------ |
-| `request_id`                 | string       | 是   | 幂等 ID              |
-| `schedule_id`                    | string       | 否   | 编辑时传               |
-| `source_mode`                | string       | 是   | `manual` / `voice` |
-| `schedule_type`                  | string       | 是   | `time` / `location` |
-| `title`                      | string       | 是   | 标题                 |
-| `notes`                      | string/null  | 否   | 备注                 |
-| `start_time`                 | string/null  | 否   | 开始时间；只有地点的日程可为空    |
-| `end_time`                   | string/null  | 否   | 结束时间               |
-| `timezone`                   | string/null  | 否   | 时区；有时间日程时建议填写      |
-| `location_name`              | string/null  | 否   | 地点名称               |
-| `location_address`           | string/null  | 否   | 地点地址               |
-| `latitude`                   | number/null  | 否   | 纬度                 |
-| `longitude`                  | number/null  | 否   | 经度                 |
-| `geofence_radius_meters`     | integer/null | 否   | 地理围栏半径，默认 `100`    |
-| `geofence_armed`             | boolean/null | 否   | 地理围栏是否已布防，不传则服务端计算 |
-| `time_remind_offset_minutes` | integer/null | 否   | 时间提醒提前量，默认 `15`    |
+```json
+{
+  "type": "schedule.upsert.command",
+  "request_id": "req_schedule_001",
+  "payload": {
+    "schedule_id": null,
+    "source_mode": "voice",
+    "schedule_type": "time",
+    "title": "开会",
+    "notes": null,
+    "start_time": "2026-07-29T15:00:00+08:00",
+    "end_time": null,
+    "timezone": "Asia/Shanghai",
+    "location_name": "陆家嘴",
+    "location_address": null,
+    "latitude": 31.2451,
+    "longitude": 121.5067,
+    "geofence_radius_meters": 100,
+    "geofence_armed": true,
+    "time_remind_offset_minutes": 15
+  }
+}
+```
+
+请求字段保持原日程接口定义：
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `request_id` | string | 是 | 幂等 ID，位于消息信封 |
+| `schedule_id` | string/null | 否 | 编辑时传 |
+| `source_mode` | string | 是 | `manual` / `voice` |
+| `schedule_type` | string | 是 | `time` / `location` |
+| `title` | string | 是 | 标题 |
+| `notes` | string/null | 否 | 备注 |
+| `start_time` | string/null | 否 | 开始时间；只有地点的日程可为空 |
+| `end_time` | string/null | 否 | 结束时间 |
+| `timezone` | string/null | 否 | 时区 |
+| `location_name` | string/null | 否 | 地点名称 |
+| `location_address` | string/null | 否 | 地点地址 |
+| `latitude` | number/null | 否 | 纬度 |
+| `longitude` | number/null | 否 | 经度 |
+| `geofence_radius_meters` | integer/null | 否 | 地理围栏半径，默认 `100` |
+| `geofence_armed` | boolean/null | 否 | 地理围栏是否已布防，不传则服务端计算 |
+| `time_remind_offset_minutes` | integer/null | 否 | 时间提醒提前量，默认 `15` |
 
 ### 成功响应
 
 ```json
 {
-  "accepted": true,
-  "schedule_id": "schedule_001",
-  "schedule_type": "time",
-  "status": "scheduled",
-  "conflicts": [],
-  "geofence_armed": true
+  "type": "schedule.upsert.result",
+  "request_id": "req_schedule_001",
+  "ok": true,
+  "payload": {
+    "schedule_id": "schedule_001",
+    "schedule_type": "time",
+    "status": "scheduled",
+    "conflicts": [],
+    "geofence_armed": true
+  }
 }
 ```
 
@@ -539,29 +604,33 @@ WS 消息失败时，不依赖 HTTP 状态码，统一通过 `type` 和 `ok=fals
 
 ```json
 {
-  "accepted": true,
-  "schedule_id": "schedule_001",
-  "schedule_type": "time",
-  "status": "scheduled",
-  "conflicts": [
-    {
-      "schedule_id": "schedule_older",
-      "title": "已有日程",
-      "start_time": "2026-07-28T15:00:00+08:00",
-      "end_time": "2026-07-28T16:00:00+08:00"
-    }
-  ],
-  "geofence_armed": true
+  "type": "schedule.upsert.result",
+  "request_id": "req_schedule_001",
+  "ok": true,
+  "payload": {
+    "schedule_id": "schedule_001",
+    "schedule_type": "time",
+    "status": "scheduled",
+    "conflicts": [
+      {
+        "schedule_id": "schedule_older",
+        "title": "已有日程",
+        "start_time": "2026-07-28T15:00:00+08:00",
+        "end_time": "2026-07-28T16:00:00+08:00"
+      }
+    ],
+    "geofence_armed": true
+  }
 }
 ```
 
 ### 失败响应
 
-请求参数不合法：
-
 ```json
 {
-  "accepted": false,
+  "type": "schedule.upsert.error",
+  "request_id": "req_schedule_001",
+  "ok": false,
   "error": {
     "code": "VALIDATION_ERROR",
     "message": "请求参数不合法",
@@ -573,139 +642,88 @@ WS 消息失败时，不依赖 HTTP 状态码，统一通过 `type` 和 `ok=fals
 }
 ```
 
-时间范围不合法：
+规则：
 
-```json
-{
-  "accepted": false,
-  "error": {
-    "code": "INVALID_TIME_RANGE",
-    "message": "结束时间不能早于开始时间",
-    "details": {
-      "start_time": "2026-07-28T16:00:00+08:00",
-      "end_time": "2026-07-28T15:00:00+08:00"
-    }
-  }
-}
-```
-
-结束时间存在但开始时间为空：
-
-```json
-{
-  "accepted": false,
-  "error": {
-    "code": "INVALID_TIME_RANGE",
-    "message": "只有结束时间但没有开始时间",
-    "details": {
-      "start_time": null,
-      "end_time": "2026-07-28T15:00:00+08:00"
-    }
-  }
-}
-```
-
-编辑的日程不存在：
-
-```json
-{
-  "accepted": false,
-  "error": {
-    "code": "SCHEDULE_NOT_FOUND",
-    "message": "日程不存在",
-    "details": {
-      "schedule_id": "schedule_missing"
-    }
-  }
-}
-```
-
-幂等请求冲突：
-
-```json
-{
-  "accepted": false,
-  "error": {
-    "code": "IDEMPOTENCY_CONFLICT",
-    "message": "同一个 request_id 对应的请求内容不一致",
-    "details": {
-      "request_id": "req_schedule_001"
-    }
-  }
-}
-```
-
-### 规则
-
-1. 手动创建和语音确认都走同一接口。
+1. 手动创建和语音确认都使用 `schedule.upsert.command`。
 2. 时间冲突只给提示，不默认阻断。
 3. `schedule_type=time` 时，前端表单要求填写时间，地点可选。
 4. `schedule_type=location` 时，前端表单要求填写地点，时间可选。
-5. 如果用户同时填写时间和地点，则 `schedule_type` 仍按 `time` 处理，不需要额外的中间枚举。
+5. 用户同时填写时间和地点时，`schedule_type` 仍按 `time` 处理。
 6. 只有 `start_time` 存在时才做时间冲突检测。
 7. 只有经纬度存在时才做地理围栏监听。
 8. 如果 `geofence_armed` 不传，服务端根据最近一次位置上报与目标地点距离计算默认值。
 
-## 7.3 HTTP 日程列表查询
+## 7.3 WebSocket 日程列表查询
 
-### 接口
+### 消息类型
 
-`GET /api/v1/schedules`
+`schedule.list.query`
 
 ### 作用
 
-1. 获取当前用户的所有日程数据。
+1. 获取当前用户的日程数据。
 2. 支持前端进入页面后初始化列表。
 3. 支持前端恢复本地状态和服务端状态对齐。
 
-### 请求参数
-
-| 字段                | 类型      | 必填  | 说明                                  |
-| ----------------- | ------- | --- | ----------------------------------- |
-| `user_id`         | string  | 否   | 默认用户 ID；MVP 无账号体系时可不传               |
-| `status`          | string  | 否   | 可选：`scheduled` / `done` / `deleted` |
-| `include_deleted` | boolean | 否   | 是否包含已删除数据，默认 `false`                |
-
-### 成功响应
+### 客户端消息
 
 ```json
 {
-  "accepted": true,
-  "schedules": [
-    {
-      "id": "schedule_001",
-      "user_id": "default_user",
-      "source_mode": "voice",
-      "schedule_type": "time",
-      "status": "scheduled",
-      "title": "开会",
-      "notes": null,
-      "start_time": "2026-07-29T15:00:00+08:00",
-      "end_time": null,
-      "timezone": "Asia/Shanghai",
-      "location_name": "陆家嘴",
-      "location_address": null,
-      "latitude": 31.2451,
-      "longitude": 121.5067,
-      "geofence_radius_meters": 100,
-      "geofence_armed": true,
-      "time_remind_offset_minutes": 15,
-      "time_triggered_at": null,
-      "geo_triggered_at": null,
-      "created_at": "2026-07-28T12:00:00+08:00",
-      "updated_at": "2026-07-28T12:00:00+08:00"
-    }
-  ]
+  "type": "schedule.list.query",
+  "request_id": "req_schedule_list_001",
+  "payload": {
+    "status": null,
+    "include_deleted": false
+  }
+}
+```
+
+### 服务端响应
+
+```json
+{
+  "type": "schedule.list.result",
+  "request_id": "req_schedule_list_001",
+  "ok": true,
+  "payload": {
+    "schedules": [
+      {
+        "id": "schedule_001",
+        "user_id": "default_user",
+        "source_mode": "voice",
+        "schedule_type": "time",
+        "status": "scheduled",
+        "title": "开会",
+        "notes": null,
+        "start_time": "2026-07-29T15:00:00+08:00",
+        "end_time": null,
+        "timezone": "Asia/Shanghai",
+        "location_name": "陆家嘴",
+        "location_address": null,
+        "latitude": 31.2451,
+        "longitude": 121.5067,
+        "geofence_radius_meters": 100,
+        "geofence_armed": true,
+        "time_remind_offset_minutes": 15,
+        "time_triggered_at": null,
+        "geo_triggered_at": null,
+        "system_schedule_ref_id": "system_schedule_001",
+        "system_alarm_ref_id": "system_alarm_001",
+        "created_at": "2026-07-28T12:00:00+08:00",
+        "updated_at": "2026-07-28T12:00:00+08:00"
+      }
+    ]
+  }
 }
 ```
 
 ### 失败响应
 
-参数不合法：
-
 ```json
 {
-  "accepted": false,
+  "type": "schedule.list.error",
+  "request_id": "req_schedule_list_001",
+  "ok": false,
   "error": {
     "code": "VALIDATION_ERROR",
     "message": "请求参数不合法",
@@ -716,12 +734,13 @@ WS 消息失败时，不依赖 HTTP 状态码，统一通过 `type` 和 `ok=fals
 }
 ```
 
-### 规则
+规则：
 
-1. MVP 阶段默认查询 `default_user` 的数据。
+1. 用户身份由 WebSocket 会话上下文确定，客户端不传 `user_id`。
 2. 默认只返回 `scheduled` 和 `done`。
 3. `include_deleted=true` 时才返回 `deleted` 数据。
 4. 返回结果按 `start_time asc nulls last, created_at desc` 排序。
+5. 返回日程时包含 `system_schedule_ref_id` 和 `system_alarm_ref_id`。
 
 ## 7.4 WebSocket 连接
 
