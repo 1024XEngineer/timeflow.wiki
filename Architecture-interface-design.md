@@ -981,9 +981,9 @@ ASR 或 LLM 处理失败时，服务端通过 WS 推送失败结果：
 
 ```json
 {
-  "type": "schedule.confirmed",
+  "type": "schedule.deleted",
   "schedule_id": "schedule_001",
-  "confirmed": true,
+  "deleted": true,
   "timestamp": "2026-07-28T12:05:00+08:00"
 }
 ```
@@ -997,7 +997,7 @@ ASR 或 LLM 处理失败时，服务端通过 WS 推送失败结果：
 
 ```json
 {
-  "type": "schedule.confirmed.ack",
+  "type": "schedule.deleted.ack",
   "schedule_id": "schedule_001",
   "ok": true
 }
@@ -1007,11 +1007,11 @@ ASR 或 LLM 处理失败时，服务端通过 WS 推送失败结果：
 
 ```json
 {
-  "type": "schedule.confirmed.ack",
+  "type": "schedule.deleted.ack",
   "schedule_id": "schedule_001",
   "ok": false,
   "error": {
-    "code": "SCHEDULE_CONFIRM_FAILED",
+    "code": "SCHEDULE_DELETE_FAILED",
     "message": "日程确认失败",
     "details": {
       "reason": "schedule_not_found"
