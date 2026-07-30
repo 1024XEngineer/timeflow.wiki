@@ -9,7 +9,11 @@
 5. 客户端用统一表单完成二次确认、地理位置补全、时间补全和提醒参数补全。
 6. 日程最终落到单一 `schedules` 表中，状态和关联信息一并保存。
 7. 提醒采用三段式策略，优先保证触达，再处理重复提醒控制。
-8. TTS 是客户端提醒增强通道：文案使用固定模板，不调用 LLM 生成；TTS 失败不影响主提醒。
+8. TTS 是提醒增强通道：文案使用固定模板，由阿里云百炼
+   `qwen3-tts-vd-realtime-2026-01-15` 实时合成，不调用 LLM 生成；TTS 失败不影响主提醒。
+9. TimeFlow 服务端先生成固定模板的唯一 `rendered_text`，将同一文本用于客户端通知和
+   阿里云 TTS 请求；TTS 输入不是客户端录音。TimeFlow 服务端接收供应商流式音频，
+   转换后通过现有业务 WebSocket Binary Frame 下发，客户端边收边播。
 
 这一版的重点不是“完整日历”，而是“日程创建 + 状态驱动提醒 + 语音结构化”闭环。
 
@@ -157,6 +161,7 @@ MVP 要验证三件事：
 10. 位置信息上报。
 11. 根据前后台状态和系统可用性选择具体提醒通道。
 12. 使用固定模板渲染通知与 TTS 共用文案，并按客户端设置执行可选 TTS 播报。
+13. 接收 TimeFlow WebSocket 下行的 PCM Binary Frame，使用有界缓冲流式播放。
 
 ### 3.2 服务端
 
@@ -171,7 +176,9 @@ MVP 要验证三件事：
 7. 地点与时间窗口判断。
 8. 提醒控制消息下发。
 9. 提醒通道选择由客户端自行完成。
-10. 选择固定提醒模板和参数；服务端不调用 LLM 生成提醒播报文案。
+10. 选择固定提醒模板和参数，通过 `ReminderTemplateRenderer` 生成唯一 `rendered_text`；
+    服务端不调用 LLM 生成提醒播报文案。
+11. 安全保管 `DASHSCOPE_API_KEY`，代理千问 3 TTS VD 实时会话并向客户端流式转发 PCM。
 
 ### 3.3 外部依赖
 
@@ -179,6 +186,30 @@ MVP 要验证三件事：
 2. 大模型服务。
 3. 第三方地图 SDK。
 4. Android 系统提醒能力。
+5. 阿里云百炼 Model Studio / DashScope 千问 3 TTS VD 实时语音合成服务。
+
+阿里云接入边界：
+
+1. TimeFlow 服务端通过 DashScope 实时 WebSocket 调用
+   `qwen3-tts-vd-realtime-2026-01-15`；客户端不得直连阿里云。
+2. `DASHSCOPE_API_KEY` 和可选的 `DASHSCOPE_WORKSPACE_ID` 只保存在服务端环境或密钥管理系统中，
+   不下发到客户端。
+3. 服务端固定配置地域网关、模型 ID 和 `DASHSCOPE_TTS_VOICE_ID`；客户端只接收不含密钥的
+   流开始元数据和 PCM 音频分片。
+4. 合成使用适合客户端流式播放的 PCM 格式；具体采样参数属于接口实现配置，不写入日程业务数据。
+5. `voice_id` 必须由千问 Voice Design 预先生成，并与
+   `qwen3-tts-vd-realtime-2026-01-15` 绑定；提醒触发时不得临时设计声音。
+6. 固定模板文本必须先通过字段白名单、长度和 Unicode 安全校验。
+
+模型选型固定为：
+
+| 用途 | 模型 | 使用方式 |
+| --- | --- | --- |
+| 提醒实时合成 | `qwen3-tts-vd-realtime-2026-01-15` | DashScope 实时 WebSocket，流式返回音频 |
+| 声音设计 | `qwen-voice-design` | 部署前一次性生成并人工审批 `voice_id` |
+
+`qwen3-tts-vd-2026-01-26` 是非实时版本，不用于本方案的流式提醒链路。模型快照升级必须经过
+声音兼容、契约、延迟和真机播放验证，不得依赖“latest”隐式漂移。
 
 ### 3.4 模块协作边界
 
@@ -189,8 +220,53 @@ MVP 要验证三件事：
 4. 提醒执行模块只执行客户端能力并回传结果，不自行修改服务端日程状态。
 5. 地点判定模块只输出“围栏外/围栏内/位置不可用”的判定，不直接发送提醒。
 6. 系统日程和系统闹钟属于客户端平台资源；服务端只保存引用 ID 和协调检查、清理流程。
-7. 服务端只选择 TTS 模板和参数；模板渲染、播放策略、引擎生命周期和结果上报均由客户端负责。
-8. TTS 不拥有独立提醒状态，不得因播报成功或失败修改 `schedules.status` 或主提醒 ACK。
+7. 服务端 `ReminderTemplateRenderer` 生成通知与 TTS 共用的唯一 `rendered_text`；
+   客户端只做模板一致性校验和本地降级，不得为 TTS 另行拼接文本。
+8. 服务端 `Qwen3TtsGateway` 管理阿里云会话，客户端 `TtsPlaybackPolicy` 决定是否启动，
+   `TtsStreamPlayer` 管理播放和结果上报。
+9. TTS 不拥有独立提醒状态，不得因播报成功或失败修改 `schedules.status` 或主提醒 ACK。
+10. 客户端不得持有或接收 `DASHSCOPE_API_KEY`；服务端是阿里云实时合成的唯一调用方。
+11. DashScope 鉴权或调用失败不得阻塞主提醒。
+
+### 3.5 ASR 与 TTS 音频方向
+
+两条音频链路必须严格区分：
+
+```text
+ASR 上行：
+用户说话
+-> 客户端麦克风/语音录制模块
+-> PCM Binary Frame
+-> TimeFlow 业务 WebSocket
+-> TimeFlow 服务端
+-> ASR 服务
+-> 文本与结构化日程草稿
+
+TTS 下行：
+TimeFlow 服务端 ReminderTemplateRenderer
+-> 固定模板 rendered_text（UTF-8 文本）
+-> reminder.control（模板、参数、同一 rendered_text）
+-> 客户端展示通知
+-> reminder.tts.start.command（仅引用 message_id）
+-> TimeFlow 服务端读取已保存的同一 rendered_text
+-> Qwen3TtsGateway
+-> DashScope 实时语音合成
+-> TtsStreamRelay 接收并转换供应商音频流
+-> TimeFlow 业务 WebSocket Binary Frame
+-> 客户端 TtsStreamPlayer
+-> 扬声器/耳机
+```
+
+边界规则：
+
+1. ASR 输入来自用户麦克风；TTS 输入来自固定模板文本，TTS 不接收用户录音。
+2. ASR 音频是客户端到服务端的上行 Binary Frame；TTS 音频是服务端到客户端的下行
+   Binary Frame，均复用 TimeFlow WebSocket，但方向和控制状态不同。
+3. TimeFlow 服务端负责连接 DashScope、接收并转发流式音频，不持久化合成音频。
+4. 阿里云只接收服务端生成并保存的固定模板 `rendered_text`，不接收客户端录音或自由文本。
+5. 客户端负责有界缓冲、音频焦点、播放完成判定和资源释放。
+6. 每个设备同一时刻只允许一个活动 TTS 下行流；ASR 与 TTS 的 `stream_id` 和 Binary Frame
+   状态机不得混用。
 
 ## 4. 模块拆分
 
@@ -242,18 +318,22 @@ MVP 要验证三件事：
 2. 后台浮窗。
 3. 系统通知。
 4. 根据当前应用状态决定提醒展示方式。
-5. `ReminderTemplateRenderer` 根据模板编号、版本和参数生成通知与 TTS 共用文案。
+5. `ReminderTemplateRenderer` 校验服务端下发的模板、参数和 `rendered_text` 是否一致；
+   仅在离线兜底或版本兼容时按同一规范本地渲染。
 6. `TtsPlaybackPolicy` 根据全局开关、前后台、锁屏、音频焦点和平台能力决定是否播报。
-7. `TtsReminderAdapter` 管理 TTS 初始化、语言检查、播报、停止、回调和资源释放。
+7. `TtsStreamPlayer` 管理 TimeFlow PCM 下行流、音频焦点、有界缓冲、播放、停止、
+   完成回调和资源释放。
 
 固定约束：
 
-1. `tts_enabled` 默认 `false`；关闭时不初始化或调用 TTS。
+1. `tts_enabled` 默认 `false`；关闭时不申请 TTS 流。
 2. 前台只有 `tts_enabled=true` 时允许播报。
 3. 后台必须同时满足 `tts_enabled=true`、`tts_background_enabled=true`、设备未锁屏和平台允许。
 4. 锁屏、进程死亡或后台音频受限时跳过 TTS，主提醒继续使用系统通知、提示音或震动。
 5. 不强制修改系统音量，不绕过勿扰模式；无法取得音频焦点时跳过播报。
 6. TTS 使用稳定 `utterance_id`；同一 `message_id` 进入终态后不得重复朗读。
+7. 只有通过播放策略后才发送 `reminder.tts.start.command`，避免为必然跳过的提醒产生外部调用和费用。
+8. 客户端不接触阿里云凭证；流结束、失败或取消后立即清空 PCM 缓冲。
 
 #### 4.1.6 地图与位置模块
 
@@ -312,6 +392,8 @@ MVP 要验证三件事：
 5. 根据检查结果决定是否触发软件提醒。
 6. 触发系统日程和系统闹钟删除指令。
 7. 根据触发原因选择固定模板编号、模板版本和允许的参数，不生成自然语言文案。
+8. 调用服务端 `ReminderTemplateRenderer` 生成唯一 `rendered_text`，写入可靠提醒消息记录，
+   供客户端展示和后续 TTS 合成共同引用。
 
 #### 4.2.6 地点判定模块
 
@@ -319,6 +401,38 @@ MVP 要验证三件事：
 
 1. 根据上报位置和日程坐标计算距离。
 2. 判断是否进入地理围栏。
+
+#### 4.2.7 服务端提醒模板渲染模块
+
+职责：
+
+1. `ReminderTemplateRenderer` 固定使用开头 `提醒：` 和结尾 `。`，根据
+   `template_id`、`template_version` 与白名单参数生成中间 `reminder_body`，再组合出
+   唯一 `rendered_text`，不调用 LLM。
+2. 将模板字段、`reminder_body`、`rendered_text` 和 `message_id` 一起写入可靠提醒消息记录；
+   不写入
+   `schedules` 业务正文。
+3. `reminder.control`、主提醒 ACK 校验和 `Qwen3TtsGateway` 只能引用这一记录，
+   不得各自重新拼接提醒内容。
+4. 客户端降级渲染规范与服务端保持同版本；发现内容不一致时禁止启动 TTS，并上报契约错误。
+
+#### 4.2.8 Qwen3-TTS-VD Gateway 与流式转发模块
+
+职责：
+
+1. `Qwen3TtsGateway` 从服务端密钥与配置系统读取 DashScope 凭证、模型和 `voice_id`，
+   建立阿里云实时合成会话。
+2. 网关只发送可靠提醒消息记录中的 `rendered_text`，不接受客户端自由文本。
+3. `TtsStreamRelay` 将供应商音频流转换为 TimeFlow WebSocket 下行 Binary Frame，
+   并执行有界背压。
+4. 客户端断线、取消、缓冲超限或播放失败时终止供应商会话。
+5. 不记录密钥或完整合成文本，不持久化音频，只记录脱敏的请求、流和错误标识。
+
+#### 4.2.9 Voice Design 配置流程
+
+1. Voice Design 只在部署准备阶段执行，生成声音后必须经过人工试听确认。
+2. 审批后的 `voice_id` 写入服务端配置，并与运行时模型保持匹配。
+3. 提醒执行期间不创建设计声音；声音变更按配置版本发布并可回滚。
 
 ## 5. 数据库设计
 
@@ -999,39 +1113,44 @@ ASR 或 LLM 处理失败时，服务端通过 WS 推送失败结果：
 2. 如果日程包含地点且命中围栏，先检查系统引用是否仍存在。
 3. 若日程还包含时间，再结合时间窗口决定是否下发提醒控制消息。
 
-## 7.7 提醒控制消息
+## 7.7 提醒控制与 TTS 架构契约
 
-服务端只下发“该提醒了”、固定模板编号和模板参数。具体走哪种展示通道、是否执行 TTS
-以及如何渲染模板，均由客户端决定。
+服务端下发固定模板信息和唯一 `rendered_text`。客户端决定展示通道及是否启动 TTS，
+但通知、应用内弹窗和 TTS 必须复用同一个 `rendered_text`。
 
-### 固定模板
+### 固定模板结构
 
-| `template_id` | 适用场景 | 版本 | 固定文案 |
+所有播报内容统一由三部分组成：
+
+```text
+rendered_text = fixed_header + reminder_body + fixed_footer
+```
+
+| 部分 | 固定值或来源 | 约束 |
+| --- | --- | --- |
+| `fixed_header` | `提醒：` | 全部模板固定 |
+| `reminder_body` | 模板和白名单参数 | 实际提醒内容，不包含固定头尾 |
+| `fixed_footer` | `。` | 全部模板固定，只追加一次 |
+
+| `template_id` | 版本 | `reminder_body` | 最终 `rendered_text` |
 | --- | --- | --- | --- |
-| `TIME_ADVANCE` | 提前提醒 | `1` | `提醒：{title}将在{minutes_before}分钟后开始。` |
-| `TIME_DUE` | 到点提醒 | `1` | `提醒：{title}现在开始。` |
-| `LOCATION_ENTER` | 进入地点 | `1` | `提醒：你已到达{location_name}，请处理{title}。` |
-| `GENERIC` | 参数缺失或未知场景 | `1` | `提醒：请查看日程“{title}”。` |
+| `TIME_ADVANCE` | `1` | `{title}将在{minutes_before}分钟后开始` | `提醒：{title}将在{minutes_before}分钟后开始。` |
+| `TIME_DUE` | `1` | `{title}现在开始` | `提醒：{title}现在开始。` |
+| `LOCATION_ENTER` | `1` | `你已到达{location_name}，请处理{title}` | `提醒：你已到达{location_name}，请处理{title}。` |
+| `GENERIC` | `1` | `请查看日程“{title}”` | `提醒：请查看日程“{title}”。` |
 
-模板选择规则：
+渲染规则：
 
-1. 时间提醒窗口到达且 `minutes_before > 0` 时使用 `TIME_ADVANCE`。
-2. 日程开始时间到达时使用 `TIME_DUE`。
-3. 用户进入有效地理围栏时使用 `LOCATION_ENTER`。
-4. 无法确定场景时使用 `GENERIC`。
-5. 服务端不得调用 LLM 生成提醒文案，只能选择模板和填充允许的参数。
+1. 标题为空时使用“一项日程”。
+2. `minutes_before` 非法时，`TIME_ADVANCE` 降级为 `GENERIC`。
+3. 地点为空时，`LOCATION_ENTER` 降级为 `GENERIC`。
+4. 未知模板或版本降级为 `GENERIC`。
+5. 只允许标题、提前分钟数和地点名称；不使用备注、详细地址或坐标。
+6. 模板含义变化必须增加版本。
+7. 服务端只组合一次固定头、中间内容和固定尾，并保存结果。
+8. 客户端只校验并使用服务端结果，不为 TTS 重新拼接文案。
 
-客户端渲染规则：
-
-1. `title` 去除首尾空白后为空时替换为“一项日程”。
-2. `minutes_before` 不是非负整数时，`TIME_ADVANCE` 降级为 `GENERIC`。
-3. `location_name` 去除首尾空白后为空时，`LOCATION_ENTER` 降级为 `GENERIC`。
-4. 未识别的 `template_id` 或 `template_version` 降级为 `GENERIC`。
-5. 模板参数只允许 `title`、`minutes_before` 和 `location_name`；备注、详细地址、经纬度不得下发或播报。
-6. 模板当前版本为 `1`；修改既有模板含义必须递增 `template_version`。
-7. 通知、应用内弹窗和 TTS 必须复用同一次渲染结果，禁止分别拼接不同文案。
-
-### 服务端消息
+### 主提醒消息
 
 ```json
 {
@@ -1044,6 +1163,7 @@ ASR 或 LLM 处理失败时，服务端通过 WS 推送失败结果：
     "template_id": "TIME_ADVANCE",
     "template_version": 1,
     "locale": "zh-CN",
+    "rendered_text": "提醒：项目会议将在15分钟后开始。",
     "params": {
       "title": "项目会议",
       "minutes_before": 15,
@@ -1053,88 +1173,248 @@ ASR 或 LLM 处理失败时，服务端通过 WS 推送失败结果：
 }
 ```
 
-主提醒执行成功时回传：
+客户端展示成功后回传 `reminder.control.ack`。该 ACK 只表示主提醒已展示，
+不得等待 TTS，也不得因 TTS 失败而改为失败。
+
+### TTS 消息边界
+
+| 消息 | 方向 | 架构用途 |
+| --- | --- | --- |
+| `reminder.tts.start.command` | 客户端 → 服务端 | 通过播放策略后，引用 `message_id` 请求启动播报 |
+| `reminder.tts.stream.started` | 服务端 → 客户端 | 声明 `stream_id`、模型、音色和 PCM 播放参数 |
+| WebSocket Binary Frame | 服务端 → 客户端 | 流式传输当前 `stream_id` 的 PCM 音频 |
+| `reminder.tts.stream.ended` | 服务端 → 客户端 | 表示云端合成及服务端转发结束 |
+| `reminder.tts.stream.error` | 服务端 → 客户端 | 表示配置、供应商或传输失败 |
+| `reminder.tts.cancel.command` | 客户端 → 服务端 | 用户关闭播报或播放器终止时取消活动流 |
+| `reminder.tts.cancel.result` | 服务端 → 客户端 | 确认流已取消或已处于终态 |
+| `reminder.tts.result` | 客户端 → 服务端 | 上报真实播放完成、跳过或失败结果 |
+| `reminder.tts.result.ack` | 服务端 → 客户端 | 确认 TTS 终态已可靠接收 |
+
+#### 启动 TTS
 
 ```json
 {
-  "type": "reminder.control.ack",
-  "message_id": "msg_reminder_001",
-  "schedule_id": "schedule_001",
-  "ok": true,
-  "rendered_text": "提醒：项目会议将在15分钟后开始。"
-}
-```
-
-主提醒执行失败时回传：
-
-```json
-{
-  "type": "reminder.control.ack",
-  "message_id": "msg_reminder_001",
-  "schedule_id": "schedule_001",
-  "ok": false,
-  "error": {
-    "code": "REMINDER_DISPLAY_FAILED",
-    "message": "提醒展示失败"
+  "type": "reminder.tts.start.command",
+  "request_id": "req_tts_001",
+  "payload": {
+    "message_id": "msg_reminder_001",
+    "schedule_id": "schedule_001",
+    "utterance_id": "tts_msg_reminder_001"
   }
 }
 ```
 
-`reminder.control.ack` 只表达应用内弹窗或系统通知等主提醒是否已经展示。TTS 是异步附加通道，
-其结果不得改变主提醒 ACK，也不得阻塞系统兜底清理。
+客户端不得提交 `rendered_text`、模型、音色或阿里云凭证。服务端通过 `message_id`
+读取已保存的提醒文本和 TTS 配置。
+
+#### 流开始
+
+```json
+{
+  "type": "reminder.tts.stream.started",
+  "request_id": "req_tts_001",
+  "ok": true,
+  "payload": {
+    "message_id": "msg_reminder_001",
+    "schedule_id": "schedule_001",
+    "utterance_id": "tts_msg_reminder_001",
+    "stream_id": "tts_stream_001",
+    "provider": "aliyun_dashscope",
+    "model": "qwen3-tts-vd-realtime-2026-01-15",
+    "voice_id": "configured_voice_id",
+    "audio_format": "pcm_s16le",
+    "sample_rate_hz": 24000,
+    "channels": 1
+  }
+}
+```
+
+`stream.started` 成功后，后续 Binary Frame 均属于该设备当前唯一活动的 `stream_id`。
+WebSocket 保证消息顺序；本方案不允许同一连接并发传输多条 TTS 流。
+
+#### 启动失败
+
+```json
+{
+  "type": "reminder.tts.start.error",
+  "request_id": "req_tts_001",
+  "ok": false,
+  "error": {
+    "code": "TTS_TEXT_NOT_READY",
+    "message": "提醒文本尚未准备完成",
+    "details": {
+      "message_id": "msg_reminder_001"
+    }
+  }
+}
+```
+
+启动错误码：
+
+| `error.code` | 含义 |
+| --- | --- |
+| `TTS_REMINDER_NOT_FOUND` | 找不到提醒或提醒不属于当前用户 |
+| `TTS_TEXT_NOT_READY` | 可靠消息记录中没有可合成的 `rendered_text` |
+| `TTS_ALREADY_TERMINAL` | 相同 `utterance_id` 已完成、跳过或失败 |
+| `TTS_STREAM_BUSY` | 当前设备已有活动 TTS 流且队列不可接收 |
+| `TTS_PROVIDER_AUTH_FAILED` | 服务端供应商鉴权失败 |
+| `TTS_VOICE_INVALID` | `voice_id` 缺失或与模型不匹配 |
+| `TTS_PROVIDER_RATE_LIMITED` | 供应商限流 |
+| `TTS_PROVIDER_FAILED` | 供应商不可用或合成启动失败 |
+
+#### 音频 Binary Frame
+
+1. 方向固定为服务端到客户端。
+2. 载荷是 `pcm_s16le`、`24000Hz`、单声道原始音频字节。
+3. Binary Frame 必须出现在 `stream.started` 之后、`stream.ended` 或 `stream.error` 之前。
+4. 空 Binary Frame 非法；不同 `stream_id` 的数据不得合并。
+5. 客户端只把 Binary Frame 交给当前活动 `stream_id` 的 `TtsStreamPlayer`。
+6. 断线后的音频分片不做续传；是否重试由防重复规则决定。
+
+#### 流结束
+
+```json
+{
+  "type": "reminder.tts.stream.ended",
+  "message_id": "msg_reminder_001",
+  "schedule_id": "schedule_001",
+  "utterance_id": "tts_msg_reminder_001",
+  "stream_id": "tts_stream_001",
+  "status": "completed"
+}
+```
+
+`stream.ended` 只表示服务端已经发送完音频。客户端必须继续播放缓冲区中的剩余音频，
+播放器完成后才能发送 `reminder.tts.result(status=completed)`。
+
+#### 流错误
+
+```json
+{
+  "type": "reminder.tts.stream.error",
+  "message_id": "msg_reminder_001",
+  "schedule_id": "schedule_001",
+  "utterance_id": "tts_msg_reminder_001",
+  "stream_id": "tts_stream_001",
+  "error": {
+    "code": "TTS_STREAM_INTERRUPTED",
+    "message": "TTS 音频流中断"
+  }
+}
+```
+
+活动流错误码：
+
+| `error.code` | 含义 |
+| --- | --- |
+| `TTS_PROVIDER_FAILED` | 合成过程中供应商失败 |
+| `TTS_STREAM_INTERRUPTED` | 供应商或 TimeFlow 音频流中断 |
+| `TTS_BACKPRESSURE_LIMIT` | 客户端消费过慢且超过有界缓冲 |
+| `TTS_CANCELLED` | 用户操作、客户端状态变化或连接关闭导致取消 |
+
+#### 取消 TTS
+
+```json
+{
+  "type": "reminder.tts.cancel.command",
+  "request_id": "req_tts_cancel_001",
+  "payload": {
+    "message_id": "msg_reminder_001",
+    "utterance_id": "tts_msg_reminder_001",
+    "stream_id": "tts_stream_001",
+    "reason": "user_disabled"
+  }
+}
+```
+
+```json
+{
+  "type": "reminder.tts.cancel.result",
+  "request_id": "req_tts_cancel_001",
+  "ok": true,
+  "payload": {
+    "message_id": "msg_reminder_001",
+    "utterance_id": "tts_msg_reminder_001",
+    "stream_id": "tts_stream_001",
+    "status": "cancelled"
+  }
+}
+```
+
+取消必须幂等。流已取消或已经结束时，重复取消返回当前终态，不重新创建或恢复流。
+
+约束：
+
+1. 启动命令只引用已有提醒，不接受客户端自由文本。
+2. 服务端按 `message_id` 读取已保存的 `rendered_text` 并发送给阿里云。
+3. 客户端不接收 `DASHSCOPE_API_KEY`，也不直接连接阿里云。
+4. 每个设备同一时刻最多有一个活动 TTS 下行流。
+5. 同一 `message_id` 固定生成 `utterance_id=tts_{message_id}`，不得重复播报。
+6. 服务端流结束不等于客户端播放完成；最终结果以前端播放器回调为准。
+7. 所有客户端命令都必须携带 `request_id`；相同请求重放返回原结果。
+8. 服务端推送使用原 `message_id`、`utterance_id` 和 `stream_id` 关联同一次播报。
 
 ### TTS 播报结果
-
-播报完成：
 
 ```json
 {
   "type": "reminder.tts.result",
+  "request_id": "req_tts_result_001",
   "message_id": "msg_reminder_001",
   "schedule_id": "schedule_001",
   "utterance_id": "tts_msg_reminder_001",
+  "provider": "aliyun_dashscope",
+  "model": "qwen3-tts-vd-realtime-2026-01-15",
+  "stream_id": "tts_stream_001",
   "status": "completed",
   "reason": null
 }
 ```
 
-按策略跳过：
+服务端确认：
 
 ```json
 {
-  "type": "reminder.tts.result",
-  "message_id": "msg_reminder_001",
-  "schedule_id": "schedule_001",
-  "utterance_id": "tts_msg_reminder_001",
-  "status": "skipped",
-  "reason": "device_locked"
+  "type": "reminder.tts.result.ack",
+  "request_id": "req_tts_result_001",
+  "ok": true,
+  "payload": {
+    "message_id": "msg_reminder_001",
+    "utterance_id": "tts_msg_reminder_001",
+    "status": "completed"
+  }
 }
 ```
 
-播报失败：
+结果规则：
 
-```json
-{
-  "type": "reminder.tts.result",
-  "message_id": "msg_reminder_001",
-  "schedule_id": "schedule_001",
-  "utterance_id": "tts_msg_reminder_001",
-  "status": "failed",
-  "reason": "synthesis_failed"
-}
+1. `status` 只能是 `completed`、`skipped` 或 `failed`。
+2. `completed` 时 `reason=null` 且 `stream_id` 必填。
+3. `skipped` 时流尚未启动，`stream_id=null`；原因只能是 `disabled`、
+   `background_disabled`、`device_locked` 或 `platform_restricted`。
+4. `failed` 时原因只能是 `engine_unavailable`、`language_unsupported`、
+   `audio_focus_denied`、`synthesis_failed`、`stream_interrupted` 或 `playback_failed`。
+5. `completed` 只能由客户端播放器完成回调确认。
+6. TTS 结果与 `reminder.control.ack` 相互独立，不改变日程状态或系统兜底清理判断。
+7. 客户端在收到 `result.ack` 前按原 `request_id` 重试；服务端必须幂等返回同一结果。
+
+### TTS 状态机
+
+```text
+IDLE
+├─ 策略拒绝 ─> SKIPPED
+└─ start.command ─> STARTING
+                     ├─ start.error ─> FAILED
+                     └─ stream.started ─> STREAMING
+                                          ├─ stream.error ─> FAILED
+                                          ├─ cancel.command ─> CANCELLED
+                                          └─ stream.ended ─> DRAINING
+                                                               ├─ 播放完成 ─> COMPLETED
+                                                               └─ 播放失败 ─> FAILED
 ```
 
-字段和状态约束：
-
-1. `utterance_id` 固定为 `tts_{message_id}`；相同 `message_id` 不得生成不同值。
-2. `status` 只能是 `completed`、`skipped` 或 `failed`。
-3. `reason` 只能是 `null`、`disabled`、`background_disabled`、`device_locked`、
-   `engine_unavailable`、`language_unsupported`、`audio_focus_denied`、
-   `platform_restricted` 或 `synthesis_failed`。
-4. `completed` 时 `reason` 必须为 `null`；`skipped` 和 `failed` 时 `reason` 必填。
-5. 客户端必须根据 `UtteranceProgressListener.onDone/onError` 上报真实结果；
-   `TextToSpeech.speak()` 返回成功只表示请求进入队列，不表示已经完成播报。
-6. 同一 `utterance_id` 一旦进入 `completed`、`skipped` 或 `failed`，WebSocket 重试不得再次朗读。
+`SKIPPED`、`COMPLETED`、`FAILED` 和 `CANCELLED` 是终态；相同 `utterance_id`
+进入终态后不得再次启动播报。`CANCELLED` 通过取消结果记录，不转换成“已播放完成”。
 
 ## 7.8 系统引用检查指令
 
@@ -1556,9 +1836,12 @@ ASR 或 LLM 处理失败时，服务端通过 WS 推送失败结果：
 2. 服务端下发 `system.refs.check`。
 3. 客户端返回引用存在性；引用检查失败或超时时，保留系统兜底。
 4. 服务端下发带 `message_id` 的 `reminder.control`。
-5. 客户端渲染固定模板，由应用内弹窗和系统通知复用同一份文案。
-6. 客户端主提醒实际展示成功后返回 `reminder.control.ack(ok=true)`。
-7. 客户端按 TTS 策略异步决定播报、跳过或降级，并单独发送 `reminder.tts.result`。
+5. 服务端渲染固定模板并随 `reminder.control` 下发唯一 `rendered_text`；客户端校验后由
+   应用内弹窗和系统通知直接复用。
+6. 客户端主提醒实际展示成功后返回包含同一 `rendered_text` 的
+   `reminder.control.ack(ok=true)`。
+7. 客户端按 TTS 策略异步决定跳过或发送 `reminder.tts.start.command`；播放终态再单独发送
+   `reminder.tts.result`。
 8. 服务端收到主提醒成功 ACK 后，才下发系统日程/系统闹钟删除指令。
 9. 客户端删除成功后回传 ACK；服务端清空对应引用 ID。
 10. 主提醒失败、ACK 超时或删除失败时，不提前清空引用，并按幂等规则重试。
@@ -1583,16 +1866,23 @@ ASR 或 LLM 处理失败时，服务端通过 WS 推送失败结果：
 执行顺序：
 
 1. 客户端收到 `reminder.control`，先按 `message_id` 检查主提醒和 TTS 是否已经进入终态。
-2. `ReminderTemplateRenderer` 校验模板、版本和参数，并生成唯一 `rendered_text`。
-3. 应用内弹窗或系统通知使用 `rendered_text` 展示主提醒。
+2. 客户端 `ReminderTemplateRenderer` 校验服务端文本满足
+   `提醒： + reminder_body + 。`，并校验模板、版本和参数一致；不一致时拒绝启动 TTS，
+   按安全降级规则展示 `GENERIC`。
+3. 应用内弹窗或系统通知直接使用校验后的服务端 `rendered_text` 展示主提醒。
 4. 主提醒展示成功后立即发送 `reminder.control.ack`，不等待 TTS。
 5. `TtsPlaybackPolicy` 依次检查 `tts_enabled`、前后台、`tts_background_enabled`、锁屏、
    音频焦点和平台限制。
-6. 策略不允许时不初始化 TTS，发送 `status=skipped` 和对应 `reason`。
-7. 策略允许时，`TtsReminderAdapter` 初始化引擎、校验 `zh-CN`、设置稳定
-   `utterance_id` 并播报同一 `rendered_text`。
-8. `onDone` 上报 `completed`；`onError` 上报 `failed`；完成后释放音频焦点和 TTS 资源。
-9. 任一 TTS 终态都写入客户端最小投递状态；相同 `message_id` 重连或重试时只重发结果，不重复朗读。
+6. 策略不允许时不发送启动命令、不调用外部服务，发送 `status=skipped` 和对应 `reason`。
+7. 策略允许时，客户端使用稳定 `utterance_id` 发送 `reminder.tts.start.command`，不携带
+   API Key 或自由文本。
+8. 服务端读取提醒消息记录中已经生成的 `rendered_text`，核对主提醒 ACK 后，通过
+   `Qwen3TtsGateway` 将该文本发送给 `qwen3-tts-vd-realtime-2026-01-15` 流式合成。
+9. 服务端把供应商音频流转换为 TimeFlow WebSocket Binary Frame 下发，客户端
+   `TtsStreamPlayer` 边接收边播放。
+10. 只有本地播放器完成回调上报 `completed`；供应商、传输或播放失败上报对应 `failed`。
+11. 完成或失败后释放音频焦点、PCM 缓冲、TimeFlow 流状态和 DashScope 会话，不持久化合成音频。
+12. 任一 TTS 终态都写入客户端最小投递状态；相同 `message_id` 重连或重试时只重发结果，不重复朗读。
 
 TTS 降级边界：
 
@@ -1600,7 +1890,8 @@ TTS 降级边界：
 2. 后台开关关闭：`skipped/background_disabled`。
 3. 设备锁屏：`skipped/device_locked`。
 4. 平台禁止后台音频：`skipped/platform_restricted`。
-5. 引擎或语言不可用、音频焦点失败、合成失败：上报对应结果，继续保留已经展示的主提醒。
+5. 网络不可用、DashScope 鉴权失败、声音配置无效、阿里云不可用或限流、音频焦点失败、
+   合成、转发或播放失败：上报对应结果，继续保留已经展示的主提醒。
 6. App 进程死亡时不执行 TTS，由预注册的系统通知、提示音或震动兜底。
 
 ## 9. 冲突检测
@@ -1641,7 +1932,10 @@ TTS 降级边界：
 | 系统资源删除失败 | 保留引用并重试，避免再次发送软件提醒 | 清空引用后宣称删除成功 |
 | TTS 模板未知或参数非法 | 降级为 `GENERIC`，继续展示主提醒 | 阻塞通知或临时调用 LLM 生成文案 |
 | TTS 开关关闭、后台未授权或设备锁屏 | 跳过播报并上报明确原因 | 强制播报或修改系统音量 |
-| TTS 引擎、语言或音频焦点不可用 | 保留主提醒并上报失败原因 | 把 TTS 失败当作主提醒失败 |
+| TTS 配置或鉴权失败 | 禁用本次云端合成、告警并保留主提醒 | 把 API Key 放入客户端或运行时切换未知模型 |
+| 供应商不可用、超时或限流 | 结束本次 TTS，执行有限重试策略 | 无限重试、重复计费或重复朗读 |
+| 音频流中断或背压超限 | 取消供应商与客户端流并上报失败 | 使用无界缓冲或合并不同 `stream_id` |
+| 音频焦点或客户端播放失败 | 上报播放失败并保留主提醒 | 把云端合成完成当作用户已听到 |
 | WebSocket 重复下发相同 TTS | 返回已保存的 TTS 终态 | 使用相同 `message_id` 再次朗读 |
 | 位置权限不可用 | 暂停地点监听并提示权限状态；有时间条件时继续时间提醒 | 把权限失败当作未进入围栏 |
 | 服务端重启 | 从 `schedules` 恢复时间扫描；位置监听等待新位置 | 依赖仅存在于内存的触发状态宣称完整恢复 |
@@ -1655,7 +1949,8 @@ TTS 降级边界：
 5. 若实现需要区分“已命中”和“已展示”，MVP 可先保存在可靠消息记录中；不得复用
    `status` 表达投递过程。
 6. TTS 使用主提醒的 `message_id` 去重，但 TTS 终态与主提醒 ACK 相互独立。
-7. `TextToSpeech.speak()` 仅表示进入合成队列，必须等待回调后才能记录 TTS 终态。
+7. 供应商完成只表示音频生成完成；必须等待服务端转发结束和客户端播放器完成回调后，
+   才能记录 TTS `completed`。
 
 ## 11. 安全、隐私与运维边界
 
@@ -1670,6 +1965,15 @@ TTS 降级边界：
 8. TTS 固定模板只允许标题、提前分钟数和地点名称，不得播报备注、详细地址、经纬度或令牌。
 9. 锁屏状态不播报 TTS；后台播报必须由用户显式开启，关闭开关后立即停止待播报内容。
 10. TTS 不得绕过系统静音或勿扰策略，不得为了播报强制修改媒体或闹钟音量。
+11. `DASHSCOPE_API_KEY` 和可选 Workspace ID 只存在于服务端密钥管理系统，不进入客户端、
+    WebSocket 业务响应、日志或崩溃报告。
+12. 合成文本发送给阿里云前必须来自创建 `reminder.control` 时保存的唯一
+    `rendered_text`，并与主提醒 ACK 一致；不得接受启动命令中的自由文本，也不得发送备注、
+    地址、坐标或其他上下文。
+13. 供应商音频只在服务端内存中转换并实时转发；服务端和客户端均默认不落盘、
+    不缓存到业务数据库。
+14. 客户端断开、取消、缓冲超限或播放失败时，服务端必须取消对应 DashScope 会话，
+    避免继续生成和计费。
 
 ## 12. 最小验收清单
 
@@ -1706,17 +2010,43 @@ TTS 降级边界：
 
 1. 文档和 JSON 示例通过静态格式检查。
 2. 接口模型可生成 Schema，并用成功、失败、重复和重连样例做契约测试。
-3. Android 系统日程、闹钟、通知、TTS、后台限制和位置权限必须在真机或目标模拟器验证。
+3. Android 系统日程、闹钟、通知、千问 3 TTS VD 流式播放、后台限制和位置权限必须在真机或
+   目标模拟器验证。
 4. 只有静态文档检查时，结论必须写为“设计已细化/静态检查通过”，不得写成“提醒能力已实现”。
 
 ### 12.6 固定模板 TTS
 
-1. `TIME_ADVANCE`、`TIME_DUE`、`LOCATION_ENTER` 和 `GENERIC` 分别渲染为文档定义的固定文案。
-2. 通知、应用内弹窗和 TTS 使用同一次 `rendered_text`，不存在通道间文案差异。
-3. 标题为空时使用“一项日程”；提前分钟数非法、地点为空、模板未知或版本未知时降级为 `GENERIC`。
-4. `tts_enabled=false` 时不初始化 TTS，主提醒正常展示。
-5. 后台未授权、锁屏或平台受限时返回对应 `skipped`，不得自动播报。
-6. 引擎、语言、音频焦点或合成失败时返回对应结果，主提醒状态不受影响。
-7. 相同 `message_id` 重复到达时不重复朗读，只重发已保存的 TTS 结果。
-8. `speak()` 入队后发生 `onError` 时不得上报 `completed`；只有 `onDone` 可以上报完成。
-9. App 前台、后台、锁屏、静音、勿扰、引擎缺失和进程死亡场景均有目标设备验证记录。
+1. 所有模板均使用固定开头 `提醒：` 和固定结尾 `。`，中间
+   `reminder_body` 才是实际提醒内容。
+2. `TIME_ADVANCE`、`TIME_DUE`、`LOCATION_ENTER` 和 `GENERIC` 的
+   `reminder_body` 及最终 `rendered_text` 分别与文档定义完全一致。
+3. 通知、应用内弹窗和 TTS 使用同一次 `rendered_text`，不存在通道间文案差异。
+4. 标题为空时使用“一项日程”；提前分钟数非法、地点为空、模板未知或版本未知时降级为 `GENERIC`。
+5. `tts_enabled=false` 时不初始化 TTS，主提醒正常展示。
+6. 后台未授权、锁屏或平台受限时返回对应 `skipped`，不得自动播报。
+7. `DASHSCOPE_API_KEY` 不出服务端；客户端收到的开始消息只包含模型、`voice_id`、
+   `stream_id` 和 PCM 播放参数。
+8. 相同 `message_id` 重复到达时不重复朗读，只重发已保存的 TTS 结果。
+9. 网络不可用、DashScope 鉴权失败、阿里云拒绝或限流、合成、转发和播放失败时，
+   返回对应结果且主提醒状态不受影响。
+10. 阿里云返回合成完成但本地播放失败时不得上报 `completed`；只有播放器完成回调可以上报完成。
+11. 超过服务端安全长度限制的合成文本按规则降级或截断，不得直接发送给阿里云。
+12. 运行时模型严格为 `qwen3-tts-vd-realtime-2026-01-15`，已审批 `voice_id` 与模型匹配。
+13. 启动、流开始、Binary Frame、流结束、流错误、取消和最终结果接口均通过成功、失败、
+    重复和乱序契约测试。
+14. 播放器在完整音频接收完成前开始播放，所有音频严格绑定当前唯一活动 `stream_id`。
+15. 供应商完成但客户端未播放完成时不得上报 `completed`；客户端断线会终止供应商会话。
+16. App 前台、后台、锁屏、静音、勿扰、断网、API Key 无效、Voice ID 无效和进程死亡场景
+    均有目标设备或集成环境验证记录。
+
+## 13. 官方参考
+
+1. [千问 3 TTS VD 模型说明](https://help.aliyun.com/zh/model-studio/qwen3-tts-vd)
+2. [语音合成模型列表](https://help.aliyun.com/zh/model-studio/tts-model)
+3. [千问实时语音合成 WebSocket 交互流程](https://help.aliyun.com/zh/model-studio/interactive-process-of-qwen-tts-realtime-synthesis)
+4. [千问实时语音合成客户端事件](https://help.aliyun.com/zh/model-studio/qwen-tts-realtime-client-events)
+5. [声音设计使用指南](https://help.aliyun.com/zh/model-studio/voice-design-user-guide)
+
+## 14. 结论
+
+架构文档已细化并通过静态检查。
