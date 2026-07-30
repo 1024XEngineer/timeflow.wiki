@@ -31,7 +31,7 @@
 本版暂不包含：
 
 1. 多用户共享日历。
-2. 系统日历、系统闹钟及其引用同步与兜底。
+2. 系统日历、外部闹钟 App 及其引用同步与兜底。
 3. 周期性日程和复杂重复规则。
 4. 平台后台能力不可用时的系统级兜底提醒。
 5. 用 LLM 自主决定最终日程或提醒时间；LLM 只生成待用户确认的草稿。
@@ -265,7 +265,9 @@ TTS 预生成：
 4. 缓存提醒通道状态。
 5. 按现有 `schedule_id`、`updated_at`、触发类型和对应 `*_triggered_at` 组成的复合键保存
    本次 TTS 终态，防止 WebSocket 重试造成重复播报。
-6. 保存本地提醒触发信息；不缓存云端 TTS 音频。
+6. 保存 `schedule_id + system_alarm_ref_id + trigger_time` 作为最小本地闹钟记录，用于进程恢复
+   和设备重启后重新登记；不保存日程正文，也不缓存云端 TTS 音频。
+7. AlarmManager 取消成功、日程失效或 `trigger_time` 已过期后删除对应最小记录，避免设备重启后误登记。
 
 #### 4.1.5 提醒执行模块
 
@@ -394,38 +396,42 @@ MVP 阶段只保留一张核心业务表。
 2. 存储日程状态。
 3. 存储地点与提醒关联信息。
 4. 存储地理围栏布防状态。
+5. 存储服务端事件绑定和客户端 AlarmManager 闹钟引用。
 
 ### 5.2 推荐字段
 
-| 字段                           | 类型      | 说明                               |
-| ---------------------------- | ------- | -------------------------------- |
-| `id`                         | text    | 主键，日程 ID                         |
-| `user_id`                    | text    | 默认用户 ID                          |
-| `source_mode`                | text    | `manual` / `voice`               |
-| `schedule_type`              | text    | `time` / `location`              |
-| `status`                     | text    | `scheduled` / `done` / `deleted` |
-| `title`                      | text    | 标题                               |
-| `notes`                      | text    | 备注                               |
-| `start_time`                 | text    | 开始时间，ISO-8601，可以为空               |
-| `end_time`                   | text    | 结束时间，可为空                         |
-| `timezone`                   | text    | 时区，可为空                           |
-| `location_name`              | text    | 地点名称                             |
-| `location_address`           | text    | 地点地址                             |
-| `latitude`                   | real    | 纬度                               |
-| `longitude`                  | real    | 经度                               |
-| `geofence_radius_meters`     | integer | 地理围栏半径，默认 `100`m                 |
-| `geofence_armed`             | integer | 地理围栏是否已布防，默认由服务端根据创建时用户位置计算      |
-| `time_remind_offset_minutes` | integer | 时间提前提醒，默认 `15`min                |
-| `time_triggered_at`          | text    | 时间提醒触发时间，可为空                     |
-| `geo_triggered_at`           | text    | 地点提醒触发时间，可为空                     |
-| `created_at`                 | text    | 创建时间                             |
-| `updated_at`                 | text    | 更新时间                             |
+| 字段                           | 类型      | 说明                                   |
+| ---------------------------- | ------- | ------------------------------------ |
+| `id`                         | text    | 主键，日程 ID                             |
+| `user_id`                    | text    | 默认用户 ID                              |
+| `source_mode`                | text    | `manual` / `voice`                   |
+| `schedule_type`              | text    | `time` / `location`                  |
+| `status`                     | text    | `scheduled` / `done` / `deleted`     |
+| `title`                      | text    | 标题                                   |
+| `notes`                      | text    | 备注                                   |
+| `start_time`                 | text    | 开始时间，ISO-8601，可以为空                   |
+| `end_time`                   | text    | 结束时间，可为空                             |
+| `timezone`                   | text    | 时区，可为空                               |
+| `location_name`              | text    | 地点名称                                 |
+| `location_address`           | text    | 地点地址                                 |
+| `latitude`                   | real    | 纬度                                   |
+| `longitude`                  | real    | 经度                                   |
+| `geofence_radius_meters`     | integer | 地理围栏半径，默认 `100`m                     |
+| `geofence_armed`             | integer | 地理围栏是否已布防，默认由服务端根据创建时用户位置计算          |
+| `time_remind_offset_minutes` | integer | 时间提前提醒，默认 `15`min                    |
+| `time_triggered_at`          | text    | 时间提醒触发时间，可为空                         |
+| `geo_triggered_at`           | text    | 地点提醒触发时间，可为空                         |
+| `system_schedule_ref_id`     | text    | 服务端内部提醒事件绑定 ID，可为空                   |
+| `system_alarm_ref_id`        | text    | Android AlarmManager 的 `alarmId`，可为空 |
+| `created_at`                 | text    | 创建时间                                 |
+| `updated_at`                 | text    | 更新时间                                 |
 
 ### 5.3 设计原则
 
 1. 核心字段尽量扁平化。
 2. 语音解析草稿只通过 WS 传递，不落库。
-3. 不保存系统日历 ID、系统闹钟 ID 或其他系统侧兜底引用。
+3. `system_schedule_ref_id` 由服务端维护；`system_alarm_ref_id` 等于客户端已登记到
+   AlarmManager 的 `alarmId`。二者均不表示系统日历或外部闹钟 App 引用。
 4. 时间提醒和地理提醒可以同时存在。
 5. 只保留一张主表，MVP 不拆分额外业务表。
 6. `status` 只表达日程本体是否还有效，不表达监听中、已触发、已过期等过程状态。
@@ -461,6 +467,9 @@ MVP 阶段只保留一张核心业务表。
 11. 所有时间统一按带时区 ISO-8601 接口值解析，数据库内部按 UTC 保存；返回客户端时保留
     `timezone` 用于展示。
 12. 更新时由服务端生成新的 `updated_at`，客户端传入值不得覆盖。
+13. `system_schedule_ref_id` 和 `system_alarm_ref_id` 均允许为空；非空时去除首尾空白后不能为空。
+14. `system_schedule_ref_id` 只能由服务端提醒调度模块写入，不接受客户端传值。
+15. `system_alarm_ref_id` 只在客户端成功登记 AlarmManager 后写入；登记失败时必须保持为空。
 
 ### 5.5 最小索引
 
@@ -468,6 +477,8 @@ MVP 至少建立：
 
 1. `(user_id, status, start_time)`：日程列表、时间窗口扫描和冲突检测。
 2. `(user_id, updated_at)`：重连后的增量对齐。
+3. `system_schedule_ref_id` 非空唯一索引：服务端事件绑定定位。
+4. `(user_id, system_alarm_ref_id)` 非空唯一索引：当前用户 AlarmManager 闹钟定位。
 
 索引是查询和调度约束，不改变“一张核心业务表”的方案。
 
@@ -725,7 +736,8 @@ WebSocket 业务失败不依赖 HTTP 状态码，通过 `*.error`、`ok=false` �
     "longitude": 121.5067,
     "geofence_radius_meters": 100,
     "geofence_armed": true,
-    "time_remind_offset_minutes": 15
+    "time_remind_offset_minutes": 15,
+    "system_alarm_ref_id": null
   }
 }
 ```
@@ -750,6 +762,7 @@ WebSocket 业务失败不依赖 HTTP 状态码，通过 `*.error`、`ok=false` �
 | `geofence_radius_meters` | integer/null | 否 | 地理围栏半径，默认 `100` |
 | `geofence_armed` | boolean/null | 否 | 地理围栏是否已布防，不传则服务端计算 |
 | `time_remind_offset_minutes` | integer/null | 否 | 时间提醒提前量，默认 `15` |
+| `system_alarm_ref_id` | string/null | 否 | AlarmManager 登记成功后回写的 `alarmId` |
 
 ### 成功响应
 
@@ -763,7 +776,8 @@ WebSocket 业务失败不依赖 HTTP 状态码，通过 `*.error`、`ok=false` �
     "schedule_type": "time",
     "status": "scheduled",
     "conflicts": [],
-    "geofence_armed": true
+    "geofence_armed": true,
+    "system_alarm_ref_id": null
   }
 }
 ```
@@ -787,7 +801,8 @@ WebSocket 业务失败不依赖 HTTP 状态码，通过 `*.error`、`ok=false` �
         "end_time": "2026-07-28T16:00:00+08:00"
       }
     ],
-    "geofence_armed": true
+    "geofence_armed": true,
+    "system_alarm_ref_id": null
   }
 }
 ```
@@ -820,6 +835,17 @@ WebSocket 业务失败不依赖 HTTP 状态码，通过 `*.error`、`ok=false` �
 6. 只有 `start_time` 存在时才做时间冲突检测。
 7. 只有经纬度存在时才做地理围栏监听。
 8. 如果 `geofence_armed` 不传，服务端根据最近一次位置上报与目标地点距离计算默认值。
+9. 新建日程时 `system_alarm_ref_id` 必须为空；客户端成功登记 AlarmManager 后，使用带
+   `schedule_id` 的同一更新接口回写 `alarmId`。
+10. 更新既有日程时，未传或传入空的 `system_alarm_ref_id` 均不得清空已有引用；引用只能在
+    对应取消 ACK 成功后清空。
+11. 不同于当前值的新非空引用只允许回写到仍为 `scheduled` 且存在 `start_time` 的日程；
+    提交的时间相关字段与当前记录不一致时返回 `VERSION_CONFLICT`，不得覆盖并发业务修改。
+12. 相同日程重复回写相同 `system_alarm_ref_id` 返回当前结果，不重复创建业务日程。
+13. AlarmManager 登记失败时不得回写不存在的 `system_alarm_ref_id`。
+14. 编辑导致提醒时间变化时必须重新登记；若生成新 `alarmId`，先登记并回写新引用，再通过
+    现有 `reminder.control(action=cancel)` 清理旧引用。
+15. `system_schedule_ref_id` 由服务端维护，不属于客户端请求字段。
 
 ## 7.3 WebSocket 日程列表查询
 
@@ -875,6 +901,7 @@ WebSocket 业务失败不依赖 HTTP 状态码，通过 `*.error`、`ok=false` �
         "time_remind_offset_minutes": 15,
         "time_triggered_at": null,
         "geo_triggered_at": null,
+        "system_alarm_ref_id": "alarm_schedule_001",
         "created_at": "2026-07-28T12:00:00+08:00",
         "updated_at": "2026-07-28T12:00:00+08:00"
       }
@@ -906,7 +933,8 @@ WebSocket 业务失败不依赖 HTTP 状态码，通过 `*.error`、`ok=false` �
 2. 默认只返回 `scheduled` 和 `done`。
 3. `include_deleted=true` 时才返回 `deleted` 数据。
 4. 返回结果按 `start_time asc nulls last, created_at desc` 排序。
-5. 返回日程不包含系统日历 ID、系统闹钟 ID 或系统兜底引用。
+5. 返回 `system_alarm_ref_id` 用于客户端与本地 AlarmManager 状态对齐。
+6. `system_schedule_ref_id` 是服务端内部字段，不返回客户端；本接口不包含系统日历或外部闹钟 App 引用。
 
 ## 7.4 WebSocket 连接
 
@@ -1079,6 +1107,7 @@ ASR 或 LLM 处理失败时，服务端通过 WS 推送失败结果：
 1. 下发主提醒并返回执行结果。
 2. 在线时通过 WebSocket 下发 TTS 音频流。
 3. 返回 TTS 播放结果。
+4. 使用现有提醒控制消息取消客户端 AlarmManager 闹钟。
 
 ### 服务端消息
 
@@ -1103,6 +1132,19 @@ ASR 或 LLM 处理失败时，服务端通过 WS 推送失败结果：
 }
 ```
 
+取消 AlarmManager 闹钟：
+
+```json
+{
+  "type": "reminder.control",
+  "message_id": "msg_alarm_cancel_001",
+  "schedule_id": "schedule_001",
+  "reason": "schedule_done",
+  "action": "cancel",
+  "system_alarm_ref_id": "alarm_schedule_001"
+}
+```
+
 ### 客户端响应
 
 ```json
@@ -1122,6 +1164,38 @@ ASR 或 LLM 处理失败时，服务端通过 WS 推送失败结果：
     "custom_popup"
   ],
   "rendered_text": "提醒：项目会议将在15分钟后开始。"
+}
+```
+
+取消结果：
+
+```json
+{
+  "type": "reminder.control.ack",
+  "message_id": "msg_alarm_cancel_001",
+  "request_id": "req_alarm_cancel_ack_001",
+  "schedule_id": "schedule_001",
+  "action": "cancel",
+  "system_alarm_ref_id": "alarm_schedule_001",
+  "ok": true
+}
+```
+
+取消失败：
+
+```json
+{
+  "type": "reminder.control.ack",
+  "message_id": "msg_alarm_cancel_001",
+  "request_id": "req_alarm_cancel_ack_001",
+  "schedule_id": "schedule_001",
+  "action": "cancel",
+  "system_alarm_ref_id": "alarm_schedule_001",
+  "ok": false,
+  "error": {
+    "code": "ALARM_CANCEL_FAILED",
+    "message": "AlarmManager 闹钟取消失败"
+  }
 }
 ```
 
@@ -1226,6 +1300,11 @@ ASR 或 LLM 处理失败时，服务端通过 WS 推送失败结果：
 5. 只有客户端播放器完成回调可以上报 `status=completed`。
 6. TTS 失败不改变 `reminder.control.ack` 或日程状态。
 7. 离线模式不发起 TTS 流请求。
+8. `action=cancel` 时，客户端使用 `system_alarm_ref_id` 重建同一 PendingIntent 并取消 AlarmManager 闹钟。
+9. 客户端完成 AlarmManager 取消并删除对应本地最小记录后才返回 `ok=true`；任务已不存在时按幂等成功处理。
+10. 服务端只有在成功 ACK 携带的引用仍等于当前 `system_alarm_ref_id` 时才清空；旧引用的延迟 ACK
+    不得清空已回写的新引用。
+11. 取消失败返回 `ok=false`；失败或超时必须保留引用以便重试。
 
 ## 7.8 日程确认消息
 
@@ -1323,7 +1402,11 @@ ASR 或 LLM 处理失败时，服务端通过 WS 推送失败结果：
 2. 相同目标状态重复提交返回当前结果。
 3. 已进入 `done` 或 `deleted` 后，不允许直接恢复为 `scheduled`；恢复需求通过复制或重新创建处理。
 4. `expected_updated_at` 不匹配时返回 `VERSION_CONFLICT` 和当前日程摘要，不执行覆盖。
-5. 状态事务提交后停止后续提醒和监听；TTS 云端文件按事项前缀进入异步清理流程。
+5. 状态事务提交后停止后续提醒和监听；服务端事件绑定取消成功后清空
+   `system_schedule_ref_id`，取消失败则保留引用并重试；TTS 云端文件按事项前缀进入异步清理流程。
+6. `system_alarm_ref_id` 非空时，通过 `reminder.control(action=cancel)` 通知客户端取消 AlarmManager 闹钟。
+7. 服务端收到取消成功 ACK 并确认其引用仍为当前值后清空 `system_alarm_ref_id`；取消失败或超时
+   保留引用并重试，不回滚业务状态。
 
 ## 7.10 连接保活、重连与恢复
 
@@ -1359,6 +1442,10 @@ ASR 或 LLM 处理失败时，服务端通过 WS 推送失败结果：
    重发可以生成新的 `message_id`。
 4. 客户端按现有字段复合键识别已经执行的提醒，不因新的 `message_id` 重复展示。
 5. 音频 Binary Frame 不做断点续传；断线中的语音流标记失败，客户端重新录音。
+6. 客户端使用增量返回的 `system_alarm_ref_id` 与最小本地闹钟记录对齐：服务端为空而本地存在
+   有效记录时重试回写；服务端存在而本地缺失时，仅为仍有效且未过期的日程重新登记同一引用。
+7. 两侧引用不一致时不得直接清空当前引用；先取消旧引用，再同步客户端当前成功登记的引用。
+8. 设备重启后只按本地记录重新登记仍有效且未过期的 AlarmManager 闹钟。
 
 ## 8. 监听与提醒策略
 
@@ -1488,10 +1575,13 @@ ASR 或 LLM 处理失败时，服务端通过 WS 推送失败结果：
 | 云端文件不存在或对象存储不可用 | 在线 TTS 失败，但继续震动和自定义弹窗 | 触发时临时信任客户端文件名 |
 | 在线 TTS 音频流或播放失败 | 上报失败并保留震动、自定义弹窗和主提醒 | 把文件读取完成当作用户已听到 |
 | 断网 | 执行震动、固定铃声和自定义弹窗，不访问云端 | 同时尝试云端 TTS |
+| AlarmManager 登记失败 | 保留日程并使 `system_alarm_ref_id` 为空 | 写入不存在的 `alarmId` |
+| AlarmManager 取消、本地记录清理失败或 ACK 超时 | 保留 `system_alarm_ref_id` 并重试 | 提前清空引用并宣称取消成功 |
+| 服务端事件绑定取消失败 | 保留 `system_schedule_ref_id` 并重试 | 丢失引用后宣称清理完成 |
 | 平台后台能力不可用 | 记录当前版本触达限制 | 绕过平台限制或宣称提醒已触达 |
 | WebSocket 重复下发相同 TTS | 按现有事项状态复合键返回已保存终态 | 因 `message_id` 变化再次朗读 |
 | 位置权限不可用 | 暂停地点监听并提示权限状态；有时间条件时继续时间提醒 | 把权限失败当作未进入围栏 |
-| 服务端重启 | 从 `schedules` 恢复时间扫描；位置监听等待新位置 | 依赖仅存在于内存的触发状态宣称完整恢复 |
+| 服务端重启 | 从 `schedules` 恢复时间扫描和缺失的 `system_schedule_ref_id`；位置监听等待新位置 | 依赖仅存在于内存的触发状态宣称完整恢复 |
 
 一致性边界：
 
@@ -1505,6 +1595,8 @@ ASR 或 LLM 处理失败时，服务端通过 WS 推送失败结果：
 6. TTS 生成按事项和 `content_hash` 去重，播放按现有事项状态复合键去重。
 7. 对象文件存在只表示音频已准备；必须等待客户端播放器完成回调后才能记录 TTS `completed`。
 8. 在线和离线通道只选择一次；相同提醒不得同时播放云端 TTS 和固定铃声。
+9. `system_schedule_ref_id` 和 `system_alarm_ref_id` 是基础设施引用，不改变 `schedules.status`；
+   引用清理失败不回滚日程状态。
 
 ## 11. 安全、隐私与运维边界
 
@@ -1544,12 +1636,20 @@ ASR 或 LLM 处理失败时，服务端通过 WS 推送失败结果：
 
 1. 前台在线、后台在线和离线/服务不可达三类场景均有可验证触达路径。
 2. 软件提醒失败后按现有事项状态复合键重试，不重复展示或重复播放。
-3. 数据库和 WebSocket 契约均不包含系统日历 ID、系统闹钟 ID 或系统引用流程。
-4. 服务端重启后，未完成日程能恢复必要的服务端监听。
+3. `system_schedule_ref_id` 只由服务端维护；`system_alarm_ref_id` 与客户端 AlarmManager 的
+   `alarmId` 一致，二者均不表示系统日历或外部闹钟 App 引用。
+4. 服务端重启后，未完成日程能恢复必要监听和缺失的服务端事件绑定。
 5. TTS 完成、跳过或失败均不改变主提醒 ACK。
 6. 在线状态只执行“震动 + 云端 TTS + 自定义弹窗”，离线状态只执行
    “震动 + 固定铃声 + 自定义弹窗”。
 7. 平台后台能力不可用时明确标记为当前版本的触达限制。
+8. 在目标设备允许自启动的条件下，客户端进程异常终止后可以恢复运行。
+9. AlarmManager 登记失败时不会保存虚假的 `system_alarm_ref_id`。
+10. App 被系统普通回收后，已登记的 AlarmManager 闹钟仍可触发客户端进程。
+11. 设备重启后可以根据最小本地闹钟记录重新登记有效闹钟。
+12. 用户强行停止 App 时不承诺闹钟触发；取消失败时保留 `system_alarm_ref_id` 以便重试。
+13. 修改提醒时间后只保留当前有效的 AlarmManager 登记，旧引用的延迟 ACK 不会清空新引用。
+14. 取消成功后本地最小记录同步删除，已失效或已过期记录不会在设备重启后重新登记。
 
 ### 12.4 时间与地点
 
