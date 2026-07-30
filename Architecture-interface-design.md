@@ -2047,6 +2047,3 @@ TTS 降级边界：
 4. [千问实时语音合成客户端事件](https://help.aliyun.com/zh/model-studio/qwen-tts-realtime-client-events)
 5. [声音设计使用指南](https://help.aliyun.com/zh/model-studio/voice-design-user-guide)
 
-## 14. 结论
-
-架构文档已细化并通过静态检查。
