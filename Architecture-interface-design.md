@@ -280,13 +280,13 @@ MVP 要验证三件事：
 
 1. 根据日程类型使用固定模板生成提醒文案，不调用 LLM。
 2. 时间类模板为 `您有一个日程，{相对时间描述}，{title}。`；相对时间根据 `time_remind_offset_minutes` 生成，不按照日程创建时刻计算。
-3. 地点类模板为 `您有一个日程，已到达目标地点附近，{title}。`。
+3. 地点类模板为 `您已到达目标地点附近，别忘了{title}。`。
 4. 日程创建成功后立即异步生成音频；日程每次更新成功后都重新调用 TTS 合成流程，其中 `title`、`schedule_type` 和 `time_remind_offset_minutes` 是影响提醒内容的字段。
-5. 每个日程固定使用 `reminder-audio/{schedule_id}.mp3` 作为音频对象标识。
-6. 日程更新后，新生成的完整音频直接覆盖原音频，每个日程只保留一个音频文件。
+5. 每个日程使用 `reminder-audio/{schedule_id}.{audio_format}` 作为音频对象标识，`audio_format` 必须与实际存储文件格式一致。
+6. 日程更新后，旧音频在新 TTS 任务开始时立即失效；新生成的完整音频通过原子写入成为当前音频，每个日程只保留一个音频文件。
 7. 异步任务写入前必须重新校验日程 `updated_at`；任务对应的版本不是最新版本时，丢弃生成结果，禁止覆盖当前音频。
 8. 不向 `schedules` 或其他业务表写入 TTS 文案、文件路径和生成状态字段。
-9. 在线提醒触发时，根据 `schedule_id` 读取并下发对应音频。
+9. 在线提醒触发时，根据 `schedule_id` 读取并下发对应音频；音频不存在时仍下发 `reminder.control`，但不发送音频流。
 
 ## 5. 数据库设计
 
@@ -981,9 +981,9 @@ ASR 或 LLM 处理失败时，服务端通过 WS 推送失败结果：
 
 ```json
 {
-  "type": "schedule.deleted",
+  "type": "schedule.confirmed",
   "schedule_id": "schedule_001",
-  "deleted": true,
+  "confirmed": true,
   "timestamp": "2026-07-28T12:05:00+08:00"
 }
 ```
@@ -997,7 +997,7 @@ ASR 或 LLM 处理失败时，服务端通过 WS 推送失败结果：
 
 ```json
 {
-  "type": "schedule.deleted.ack",
+  "type": "schedule.confirmed.ack",
   "schedule_id": "schedule_001",
   "ok": true
 }
@@ -1007,11 +1007,11 @@ ASR 或 LLM 处理失败时，服务端通过 WS 推送失败结果：
 
 ```json
 {
-  "type": "schedule.deleted.ack",
+  "type": "schedule.confirmed.ack",
   "schedule_id": "schedule_001",
   "ok": false,
   "error": {
-    "code": "SCHEDULE_DELETE_FAILED",
+    "code": "SCHEDULE_CONFIRM_FAILED",
     "message": "日程确认失败",
     "details": {
       "reason": "schedule_not_found"
@@ -1036,19 +1036,20 @@ ASR 或 LLM 处理失败时，服务端通过 WS 推送失败结果：
 2. 时间类日程使用 `您有一个日程，{相对时间描述}，{title}。` 模板。
 3. 服务端直接将 `time_remind_offset_minutes` 格式化为相对时间描述。例如字段值为 `15` 时，文案为 `您有一个日程，十五分钟后，项目评审会议。`。
 4. `start_time` 只用于计算提醒触发时刻，不参与 TTS 文案计算；相对时间也不按照音频生成时刻与 `start_time` 的实际差值计算。
-5. 地点类日程使用 `您有一个日程，已到达目标地点附近，{title}。` 模板。
+5. 地点类日程使用 `您已到达目标地点附近，别忘了{title}。` 模板。
 6. 时间和地点同时存在且 `schedule_type=time` 时，使用时间类模板。
-7. 日程每次更新成功后，服务端都必须提交新的异步 TTS 生成任务，并在生成完成后覆盖该日程原有音频。
-8. 日程更新与 TTS 生成解耦；TTS 生成失败不影响日程创建或更新。
+7. 日程每次更新成功后，服务端都必须提交新的异步 TTS 生成任务；任务确认自身对应当前 `updated_at` 后，先使旧音频失效，再调用 TTS。
+8. 日程更新与 TTS 生成解耦；TTS 生成失败不影响日程创建或更新，也不得恢复或继续发送旧版本音频。
 
 ### 音频存储与覆盖
 
-1. 每个日程固定使用 `reminder-audio/{schedule_id}.mp3` 作为音频对象标识。
-2. TTS 生成完成后，将完整音频覆盖写入该对象，不保留历史版本。
+1. 每个日程使用 `reminder-audio/{schedule_id}.{audio_format}` 作为音频对象标识；`audio_format` 来源于实际文件后缀，不通过音频内容猜测。
+2. TTS 生成完成后，将完整音频原子写入当前对象，不保留历史版本；同一日程不得同时保留多个格式的音频文件。
 3. 异步生成任务必须携带任务创建时的日程 `updated_at`。
 4. 覆盖写入前，服务端重新读取日程；只有任务携带的 `updated_at` 与当前值一致时才允许写入，否则直接丢弃该过期任务的生成结果。
 5. 文件必须在生成完整后再执行原子覆盖，客户端不得读取到未完成的音频内容。
 6. 日程被删除时，同时删除其对应的 TTS 音频文件。
+7. 日程更新开始生成新音频时，必须先删除旧音频；生成失败时保持无音频状态，禁止继续使用旧内容。
 
 ### 服务端消息
 
@@ -1074,6 +1075,8 @@ ASR 或 LLM 处理失败时，服务端通过 WS 推送失败结果：
   "stream_id": "stream_audio_001"
 }
 ```
+
+如果提醒触发时音频不存在、尚未生成完成或生成失败，服务端仍发送 `reminder.control`，但跳过 `reminder.audio.start`、Binary Frame 和 `reminder.audio.end`。客户端继续执行普通提醒，不将其视为设备离线。
 
 ### 客户端处理
 
@@ -1120,7 +1123,7 @@ ASR 或 LLM 处理失败时，服务端通过 WS 推送失败结果：
 3. 默认提前 `15min`。
 4. 进入窗口后优先判断 WS 在线状态和前后台状态。
 5. 如果 WS 在线，服务端直接下发 `reminder.control`。
-6. 服务端在 `reminder.control` 后通过提醒音频下发接口发送该日程对应的 TTS 音频。
+6. 服务端在 `reminder.control` 后通过提醒音频下发接口发送该日程对应的 TTS 音频；音频不可用时只发送控制消息。
 7. 如果 WS 不在线，客户端根据自身能力降级为普通通知。
 
 ### 8.2 空间监听
@@ -1134,7 +1137,7 @@ ASR 或 LLM 处理失败时，服务端通过 WS 推送失败结果：
 5. 当用户离开目标围栏后，服务端将 `geofence_armed=true`。
 6. 只有 `geofence_armed=true` 且用户再次进入围栏时，才允许触发地点提醒。
 7. 如果创建时无法取得用户当前位置，服务端默认 `geofence_armed=true`，避免错过后续进入提醒。
-8. 地点提醒触发且 WS 在线时，服务端在 `reminder.control` 后下发地点类日程的预生成 TTS 音频。
+8. 地点提醒触发且 WS 在线时，服务端在 `reminder.control` 后下发地点类日程的预生成 TTS 音频；音频不可用时只发送控制消息。
 
 ### 8.3 触发规则
 
