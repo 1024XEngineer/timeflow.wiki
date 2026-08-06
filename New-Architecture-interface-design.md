@@ -1,6 +1,6 @@
 # TimeFlow 时间管理 App 产品架构设计
 
-> 版本：v2.5  
+> 版本：v2.7  
 > 日期：2026-08-06  
 > 适用范围：语音驱动的日程创建、提醒配置、本地提醒与云端同步
 
@@ -26,7 +26,7 @@ TimeFlow 是一款以语音为核心交互方式的时间管理 App。用户通�
 
 | 要做 | 不做 |
 | --- | --- |
-| 一次性和周期性时间日程 | 独立的离线智能创建 |
+| 一次性、周期性和全天时间日程 | 独立的离线智能创建 |
 | 地点日程和返回记录地点提醒 | 服务端持续监听所有日程 |
 | 最多两个时间或地点提醒 | 独立的“离开地点时提醒” |
 | 低、中、高三级提醒强度 | 本期智能提醒规则引擎 |
@@ -98,10 +98,10 @@ TimeFlow 是一款以语音为核心交互方式的时间管理 App。用户通�
 
 | 类型         | 必填字段                 | 可选字段                              | 说明            |
 | ---------- | -------------------- | --------------------------------- | ------------- |
-| `time`     | `title`、`start_time` | `end_time`、`recurrence_rule`、地点字段 | 一次性或周期性时间日程   |
+| `time`     | `title`、`start_time`、`is_all_day` | `end_time`、`recurrence_rule`、地点字段 | 一次性、周期性或全天时间日程 |
 | `location` | `title`、有效地点坐标       | 地点名称                              | 以到达地点为主要指向的日程 |
 
-所有时间保存为带时区的 UTC 时间；`timezone` 保留用户创建时的 IANA 时区，用于周期展开和语音表达。地点日程必须有经纬度，地点名称可以由地址解析结果补全。
+所有时间保存为带时区的 UTC 时间；`timezone` 保留用户创建时的 IANA 时区，用于周期展开和语音表达。`is_all_day=true` 时，`start_time` 和 `end_time` 仅作为本地日期的起止边界保存：单日全天的 `end_time` 是下一本地日期的零点，多日全天的 `end_time` 是结束日期的下一日零点；客户端展示为全天，不将午夜表达为用户指定的时间。地点日程必须有经纬度，地点名称可以由地址解析结果补全。
 
 ### 2.3 默认创建规则
 
@@ -109,8 +109,9 @@ TimeFlow 是一款以语音为核心交互方式的时间管理 App。用户通�
 | --- | --- |
 | 日程类型 | 根据有效时间或地点字段推断；两者都不存在时必须追问 |
 | 日程周期 | 未表达周期时按一次性处理 |
+| 只有日期没有具体时分 | 设置 `is_all_day=true`，按本地日期边界保存，不追问具体开始时刻 |
 | 时区 | 使用客户端当前 IANA 时区 |
-| 时间提醒 | 时间日程默认创建一个开始前 15 分钟的中强度提醒；用户明确不提醒时不创建 |
+| 时间提醒 | 非全天时间日程默认提前 15 分钟提醒；全天日程默认在开始日期前一天 `09:00` 提醒；用户明确不提醒时不创建 |
 | 地点提醒 | 只有用户明确表达地点提醒或创建地点日程时才创建 |
 | 提醒强度 | 使用中强度 |
 | 修改未提及字段 | 保持原值，不使用默认值覆盖 |
@@ -122,7 +123,7 @@ TimeFlow 是一款以语音为核心交互方式的时间管理 App。用户通�
 | 类型 | 触发条件 | 必要数据 |
 | --- | --- | --- |
 | `at_time` | 到达指定绝对时间 | `trigger_at` |
-| `before_start` | 日程开始前指定分钟数 | 时间日程、`offset_minutes` |
+| `before_start` | 日程开始边界前指定分钟数 | 时间日程、`offset_minutes` |
 | `arrive_location` | 进入日程目标地点围栏 | 日程经纬度 |
 | `return_to_recorded_location` | 创建时记录当前位置，离开范围后再次进入 | 记录点经纬度 |
 
@@ -138,7 +139,7 @@ TimeFlow 是一款以语音为核心交互方式的时间管理 App。用户通�
 再次进入记录范围：触发提醒并取消本轮监听
 ```
 
-`at_time` 表示一个明确的绝对时间点；周期日程如果需要每次发生都提醒，应使用 `before_start`。本期不把一个绝对 `trigger_at` 自动复制到周期日程的所有发生实例。
+`at_time` 表示一个明确的绝对时间点，全天日程可以在用户明确指定提醒时刻时使用该类型。周期日程如果需要每次发生都提醒，应使用 `before_start`。全天日程的技术开始边界是开始日期本地 `00:00`，默认 `offset_minutes=900`，即在前一天本地 `09:00` 提醒；周期性全天日程对每次发生都按该规则计算。默认提醒时间已经过去时不补发，由语音交互询问用户是否重新指定提醒时间。本期不把一个绝对 `trigger_at` 自动复制到周期日程的所有发生实例。
 
 ### 3.2 强度与送达方式
 
@@ -222,6 +223,7 @@ HTTP 只承担账号认证和云端数据到设备的恢复/增量同步，不�
         "id": "schedule_001",
         "schedule_type": "time",
         "title": "项目评审",
+        "is_all_day": false,
         "start_time": "2026-08-07T07:00:00Z",
         "end_time": null,
         "timezone": "Asia/Shanghai",
@@ -461,6 +463,7 @@ LLM 结构化输出只是一条候选业务命令。服务端必须依次完成�
       "id": "schedule_001",
       "schedule_type": "time",
       "title": "开会",
+      "is_all_day": false,
       "start_time": "2026-08-07T07:00:00Z",
       "end_time": null,
       "timezone": "Asia/Shanghai",
@@ -508,6 +511,7 @@ LLM 结构化输出只是一条候选业务命令。服务端必须依次完成�
         "id": "schedule_001",
         "title": "开会",
         "schedule_type": "time",
+        "is_all_day": false,
         "start_time": "2026-08-07T07:00:00Z",
         "location_name": "203",
         "status": "active"
@@ -659,6 +663,7 @@ LLM 结构化输出只是一条候选业务命令。服务端必须依次完成�
 | `account_id` | varchar(64) | FK, NOT NULL | 数据归属账号 |
 | `schedule_type` | varchar(16) | NOT NULL | `time` 或 `location` |
 | `title` | varchar(255) | NOT NULL | 日程标题 |
+| `is_all_day` | boolean | NOT NULL | 是否为全天日程；默认 `false` |
 | `start_time` | timestamptz | NULL | 时间日程开始时间 |
 | `end_time` | timestamptz | NULL | 时间日程结束时间 |
 | `timezone` | varchar(64) | NOT NULL | 周期展开和语音表达使用的 IANA 时区 |
@@ -672,7 +677,7 @@ LLM 结构化输出只是一条候选业务命令。服务端必须依次完成�
 | `updated_at` | timestamptz | NOT NULL | 最后修改时间 |
 | `deleted_at` | timestamptz | NULL | 软删除时间，供同步下发删除变更 |
 
-约束：`schedule_type=time` 必须有 `start_time`；`schedule_type=location` 必须有有效经纬度；`recurrence_rule` 只允许用于时间日程；`status=deleted` 时保留整行一段同步窗口，不能立即物理删除。
+约束：`schedule_type=time` 必须有 `start_time`；`is_all_day=true` 时必须为时间日程，必须有表示排他结束边界的 `end_time`，默认 `before_start` 提醒使用 `offset_minutes=900`；`schedule_type=location` 必须有有效经纬度且 `is_all_day=false`；`recurrence_rule` 只允许用于时间日程；`status=deleted` 时保留整行一段同步窗口，不能立即物理删除。
 
 ### 6.3 云端 PostgreSQL `reminders`
 
@@ -719,6 +724,7 @@ LLM 结构化输出只是一条候选业务命令。服务端必须依次完成�
 | `account_id`      | text      | 当前设备上的账号隔离            |
 | `schedule_type`   | text      | `time` 或 `location`   |
 | `title`           | text      | 日程标题                  |
+| `is_all_day`      | integer   | 是否为全天日程，`0` 或 `1` |
 | `start_time`      | text NULL | UTC 时间                |
 | `end_time`        | text NULL | UTC 时间                |
 | `timezone`        | text      | IANA 时区               |
@@ -880,7 +886,7 @@ LLM 根据当前对话和服务端从云端数据库查询到的日程匹配目�
 
 1. TTS 个性化缓存和失效更新。
 2. 旧确认失效后的语音恢复流程。
-3. 重复日程、全天日程等成熟日历能力的评估与补充。
+3. 全天日程的多日范围、跨时区和更复杂提醒策略评估与补充。
 4. 评估通勤、路线、天气等上下文是否真正产生产品价值；未形成明确触发场景前不接入。
 
 ## 10. 验收标准
